@@ -19,7 +19,7 @@ A Decky Loader plugin that integrates Spotify into the Steam Deck Gaming Mode Qu
 - Spotify installed via **Flatpak** (`com.spotify.Client`) — native `.deb`/`.rpm`/AUR packages are not detected
 - Spicetify (optional: theming and the like button)
 
-Tested on a Steam Deck (LCD). Other gamescope-based setups should work but are untested — reports are welcome. Windows is not supported (Decky Loader is Linux-only).
+Tested on a Steam Deck OLED. Other gamescope-based setups should work but are untested — reports are welcome. Windows is not supported (Decky Loader is Linux-only).
 
 ## Installation
 
