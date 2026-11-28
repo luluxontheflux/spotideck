@@ -62,7 +62,7 @@ const SETTLE_MS = 150;
 // duration is deliberately huge: Steam must never remove the popup on its own
 // while prev/next are spamming. The component closes it itself (see below).
 const EXIT_MS = 300;
-const HOLD_MS = 30000;
+const HOLD_MS = 60000;
 let pendingTrack: NowPlayingTrack | null = null;
 let pendingTimer: ReturnType<typeof setTimeout> | undefined;
 let lastToast: ToastNotification | null = null;
@@ -79,8 +79,10 @@ let closing = false;
 interface LiveState {
   track: NowPlayingTrack | null;
   leaving: boolean;
+  /** Bumped on every skip, even when the debounce holds the content back. */
+  activity: number;
 }
-let liveState: LiveState = { track: null, leaving: false };
+let liveState: LiveState = { track: null, leaving: false, activity: 0 };
 const liveListeners = new Set<() => void>();
 
 function getLiveState(): LiveState {
@@ -100,13 +102,26 @@ function notifyLive(): void {
 
 /** New content for the card: this also cancels a fade already in progress. */
 function setLiveTrack(track: NowPlayingTrack): void {
-  liveState = { track, leaving: false };
+  liveState = { track, leaving: false, activity: liveState.activity + 1 };
+  notifyLive();
+}
+
+/**
+ * Keeps the card alive without changing its content. Called on every prev/next
+ * so the hold timer restarts even while the 150 ms debounce delays the update.
+ */
+function touchLive(): void {
+  liveState = {
+    track: liveState.track,
+    leaving: false,
+    activity: liveState.activity + 1,
+  };
   notifyLive();
 }
 
 function setLiveLeaving(leaving: boolean): void {
   if (liveState.leaving === leaving) return;
-  liveState = { track: liveState.track, leaving };
+  liveState = { ...liveState, leaving };
   notifyLive();
 }
 
@@ -278,7 +293,7 @@ const NowPlayingToast: FC<{
       if (exit !== undefined) clearTimeout(exit);
       closing = false;
     };
-  }, [shown]);
+  }, [live.activity]);
 
   return (
     <div className={live.leaving ? "sd-toast sd-leaving" : "sd-toast"}>
@@ -356,13 +371,6 @@ export function showNowPlayingToast(track: NowPlayingTrack): void {
       lastToast = toaster.toast(data);
       lastData = data;
     }
-    // The old card was already at its expiry: dismiss it only after the new
-    // toast is queued, so Steam always has something to display next.
-    try {
-      staleDismiss?.();
-    } catch {
-      /* already gone */
-    }
   } catch (e) {
     console.warn("[SpotiDeck] now-playing toast failed", e);
   }
@@ -375,6 +383,9 @@ export function showNowPlayingToast(track: NowPlayingTrack): void {
  */
 export function queueNowPlayingToast(track: NowPlayingTrack): void {
   pendingTrack = track;
+  // Keep the visible card alive on every skip, even while the debounce below
+  // is still holding the content update back.
+  touchLive();
   if (pendingTimer !== undefined) clearTimeout(pendingTimer);
   pendingTimer = setTimeout(() => {
     pendingTimer = undefined;
@@ -390,9 +401,16 @@ function resetToastQueue(): void {
     pendingTimer = undefined;
   }
   pendingTrack = null;
+  // Close the popup for real: its pushed duration is long, so leaving it
+  // behind would keep a stale card on screen after the plugin unloads.
+  const dismiss = dismissVisible;
   dismissVisible = null;
-  mountedAt = 0;
-  liveTrack = null;
+  closing = true;
+  try {
+    dismiss?.();
+  } catch {
+    /* already gone */
+  }
   try {
     lastToast?.dismiss();
   } catch {
@@ -400,6 +418,8 @@ function resetToastQueue(): void {
   }
   lastToast = null;
   lastData = null;
+  liveState = { track: null, leaving: false, activity: 0 };
+  closing = false;
 }
 
 /**
