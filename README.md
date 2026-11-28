@@ -8,7 +8,7 @@ A Decky Loader plugin that integrates Spotify into the Steam Deck Gaming Mode Qu
 - **MPRIS Control**: Full playback control via D-Bus MPRIS (Play/Pause, Next, Previous, Seek, Volume)
 - **Real-time Updates**: Live track info, progress, and status via D-Bus PropertiesChanged signals
 - **Native UI**: SteamOS-styled compact interface with album art, track info, progress bar, and controls
-- **Extend Button**: Open full Spotify window from QAM
+- **Like Button**: Like/unlike the current track (shown only when Spotify exposes it)
 - **Background Operation**: Spotify keeps running when QAM is closed
 - **No Steam Integration**: Doesn't add Spotify to Steam library or create shortcuts
 
@@ -44,22 +44,20 @@ bun run build
 2. Navigate to Decky plugins → SpotiDeck
 3. Spotify will auto-launch in background if not running
 4. Control playback directly from the QAM panel
-5. Click "Open Spotify" to show the full Spotify window with your Spicetify theme
 
 ## Controls
 
 - **Play/Pause**: Toggle playback
 - **Previous/Next**: Skip tracks
 - **Progress Bar**: Click/drag to seek (keyboard: ←/→ for 5% steps)
-- **Volume**: Slider + mute button
-- **Shuffle**: Toggle shuffle mode
-- **Loop**: Cycle Off → Playlist → Track
-- **Extend**: Open full Spotify window
+- **Volume**: Slider
+- **Shuffle**: Toggle shuffle mode (a dot under the icon means it's on)
+- **Like**: Like/unlike the current track — appears only when the state is available
 
 ## Architecture
 
 - **Frontend**: TypeScript + React + @decky/ui
-- **Backend**: Python + dbus-next (async D-Bus)
+- **Backend**: Python (standard library only, D-Bus over a Unix socket)
 - **Communication**: Decky `callPluginMethod` + D-Bus `PropertiesChanged` events
 - **Process Management**: Flatpak spawn with headless flags
 
@@ -94,9 +92,9 @@ Settings are stored in Decky's plugin settings:
 - Check PipeWire/PulseAudio is running
 - Verify Spotify output device in pavucontrol
 
-**Extend button doesn't work:**
-- Gamescope/Wayland limitations may prevent window focus
-- Use Steam+Tab to switch to Spotify manually
+**Like button missing:**
+- The like state comes from Spotify's own UI via Spicetify/DevTools
+- Without it, the button is simply hidden — playback still works normally
 
 ## License
 
@@ -108,4 +106,3 @@ MIT License - see LICENSE file for details.
 - [decky-frontend-lib](https://github.com/SteamDeckHomebrew/decky-frontend-lib)
 - [Steamcord](https://github.com/Necrosiak/Steamcord) - inspiration for background app management
 - [MusicControl](https://github.com/mirobouma/MusicControl) - MPRIS implementation reference
-- [dbus-next](https://github.com/dbus-next/dbus-next) - async D-Bus library
