@@ -2,6 +2,12 @@
 
 A Decky Loader plugin that integrates Spotify into the Steam Deck Gaming Mode Quick Access Menu (QAM).
 
+## Screenshots
+
+| Now playing | Browse | Search |
+|---|---|---|
+| ![Now playing](assets/screenshots/player.webp) | ![Browse](assets/screenshots/browse.webp) | ![Search](assets/screenshots/search.webp) |
+
 ## Features
 
 - **Auto-launch**: Automatically starts Spotify Flatpak in background when opening the plugin
