@@ -97,6 +97,15 @@ Settings are stored in Decky's plugin settings:
 - The like state comes from Spotify's own UI via Spicetify/DevTools
 - Without it, the button is simply hidden — playback still works normally
 
+## AI disclosure
+
+Parts of this plugin were written with the help of an AI assistant
+(**DeepSeek V4.1 Flash**, through OpenCode). I'm stating it openly so that
+users, contributors and reviewers know exactly what they are getting.
+
+Every feature was tested by me on a Steam Deck OLED, and I remain responsible
+for the code, its behaviour and its maintenance.
+
 ## License
 
 MIT License - see LICENSE file for details.
@@ -107,3 +116,4 @@ MIT License - see LICENSE file for details.
 - [decky-frontend-lib](https://github.com/SteamDeckHomebrew/decky-frontend-lib)
 - [Steamcord](https://github.com/Necrosiak/Steamcord) - inspiration for background app management
 - [MusicControl](https://github.com/mirobouma/MusicControl) - MPRIS implementation reference
+- [DeepSeek V4.1 Flash](https://deepseek.com) - AI assistant used during development (see [AI disclosure](#ai-disclosure))
