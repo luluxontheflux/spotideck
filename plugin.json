@@ -1,0 +1,11 @@
+{
+  "api_version": 1,
+  "name": "SpotiDeck",
+  "author": "luluxontheflux",
+  "flags": [],
+  "publish": {
+    "tags": ["music", "spotify", "media"],
+    "description": "Control your existing Spotify Flatpak from the Steam Deck Quick Access Menu. Auto-launches Spotify in the background, shows live track info, controls playback and volume, and lets you search, browse and play your music entirely from the QAM.",
+    "image": "https://raw.githubusercontent.com/luluxontheflux/spotideck/main/assets/icon.png"
+  }
+}
