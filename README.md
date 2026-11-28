@@ -8,6 +8,8 @@ A Decky Loader plugin that integrates Spotify into the Steam Deck Gaming Mode Qu
 |---|---|---|
 | ![Now playing](assets/screenshots/player.webp) | ![Browse](assets/screenshots/browse.webp) | ![Search](assets/screenshots/search.webp) |
 
+> The interface inherits your active Steam theme. The red colours above come from a custom CSS Loader theme, not from SpotiDeck.
+
 ## Features
 
 - **Auto-launch**: Automatically starts Spotify Flatpak in background when opening the plugin
