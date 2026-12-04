@@ -21,6 +21,27 @@ interface UseSpotifyResult {
   };
 }
 
+// Decky callables have no timeout of their own. If the backend event loop is
+// stuck, the promise never settles and the QAM would spin forever. Bound every
+// call so the UI can show a recovery action instead.
+const CALL_TIMEOUT = 6000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = setTimeout(() => reject(new Error("timeout")), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(id);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(id);
+        reject(err);
+      }
+    );
+  });
+}
+
 export function useSpotify(): UseSpotifyResult {
   const [status, setStatus] = useState<SpotifyStatus>(EMPTY_STATUS);
   const [position, setPosition] = useState(0);
@@ -33,21 +54,36 @@ export function useSpotify(): UseSpotifyResult {
   const rateRef = useRef(1);
   const playingRef = useRef(false);
   const durationRef = useRef(0);
+  const shuffleRef = useRef(false);
 
   const applyStatus = useCallback((s: SpotifyStatus) => {
-    setStatus(s);
+    setStatus((prev) => {
+      // Same track + transient unknown heart (a CDP read is in flight, or a
+      // seek/volume signal cleared the cache): keep the value on screen
+      // instead of making the like button vanish for a moment.
+      if (
+        prev.trackId &&
+        prev.trackId === s.trackId &&
+        s.liked === null &&
+        prev.liked !== null
+      ) {
+        return { ...s, liked: prev.liked, canLike: prev.canLike };
+      }
+      return s;
+    });
     setBackendDown(false);
     baselinePos.current = s.position;
     baselineTs.current = Date.now();
     rateRef.current = s.rate || 1;
     playingRef.current = s.playing;
     durationRef.current = s.duration;
+    shuffleRef.current = s.shuffle;
     setPosition(s.position);
   }, []);
 
   const refresh = useCallback(async () => {
     try {
-      const s = await api.getStatus();
+      const s = await withTimeout(api.getStatus(), CALL_TIMEOUT);
       applyStatus(s);
     } catch (e) {
       console.error("[SpotiDeck] get_status failed", e);
@@ -59,7 +95,7 @@ export function useSpotify(): UseSpotifyResult {
     setStalled(false);
     setStallToken((t) => t + 1);
     try {
-      await api.restartSpotify();
+      await withTimeout(api.restartSpotify(), 35000);
     } catch (e) {
       console.error("[SpotiDeck] restart_spotify failed", e);
       setBackendDown(true);
@@ -77,6 +113,47 @@ export function useSpotify(): UseSpotifyResult {
     const id = setTimeout(() => setStalled(true), 20000);
     return () => clearTimeout(id);
   }, [status.connected, stallToken]);
+
+  // While disconnected, retry the backend on a slow loop. A missed push event
+  // (plugin reload, backend restart) should not leave the QAM stuck on the
+  // connection screen until it is closed and reopened.
+  useEffect(() => {
+    if (status.connected) {
+      return;
+    }
+    let busy = false;
+    const id = setInterval(() => {
+      if (busy) {
+        return;
+      }
+      busy = true;
+      refresh().finally(() => {
+        busy = false;
+      });
+    }, 2500);
+    return () => clearInterval(id);
+  }, [status.connected, refresh]);
+
+  // Safety net while connected: the backend pushes every second, but if one
+  // is missed (plugin reload, QAM page that did not receive the event) the
+  // title/artist/cover would stay frozen on the previous track. A slow poll
+  // keeps the panel correct without adding noticeable load.
+  useEffect(() => {
+    if (!status.connected) {
+      return;
+    }
+    let busy = false;
+    const id = setInterval(() => {
+      if (busy) {
+        return;
+      }
+      busy = true;
+      refresh().finally(() => {
+        busy = false;
+      });
+    }, 3000);
+    return () => clearInterval(id);
+  }, [status.connected, refresh]);
 
   // Subscribe to backend pushes + initial fetch
   useEffect(() => {
@@ -158,13 +235,21 @@ export function useSpotify(): UseSpotifyResult {
     }, [refresh]),
 
     toggleShuffle: useCallback(async () => {
-      setStatus((prev) => ({ ...prev, shuffle: !prev.shuffle }));
+      // Spotify can refuse shuffle (radio / autoplay contexts). Keep the
+      // previous value and restore it when the backend reports no new state,
+      // instead of leaving the button lying for half a second.
+      const before = shuffleRef.current;
+      const target = !before;
+      shuffleRef.current = target;
+      setStatus((prev) => ({ ...prev, shuffle: target }));
       try {
         const value = await api.toggleShuffle();
-        if (typeof value === "boolean") {
-          setStatus((prev) => ({ ...prev, shuffle: value }));
-        }
+        const next = typeof value === "boolean" ? value : before;
+        shuffleRef.current = next;
+        setStatus((prev) => ({ ...prev, shuffle: next }));
       } catch (e) {
+        shuffleRef.current = before;
+        setStatus((prev) => ({ ...prev, shuffle: before }));
         console.error(e);
       }
       setTimeout(refresh, 500);

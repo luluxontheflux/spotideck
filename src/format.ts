@@ -1,3 +1,5 @@
+import type { TrackArtist } from "./api";
+
 /** m:ss, or h:mm:ss for long tracks/podcasts. */
 export function formatTime(ms: number): string {
   if (!isFinite(ms) || ms < 0) {
@@ -11,16 +13,14 @@ export function formatTime(ms: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
-/** "42 min" / "1 h 12" for albums, EPs and playlists. */
-export function formatLong(ms: number): string {
-  if (!isFinite(ms) || ms < 60000) {
-    return "";
-  }
-  const m = Math.round(ms / 60000);
-  if (m < 60) {
-    return `${m} min`;
-  }
-  const h = Math.floor(m / 60);
-  const r = m % 60;
-  return r ? `${h} h ${r}` : `${h} h`;
+/**
+ * "A, B" for every credited artist, falling back to the single artist string
+ * the player reports when the full track context is not available yet.
+ */
+export function artistsLabel(
+  artists: TrackArtist[] | undefined,
+  fallback = ""
+): string {
+  const names = (artists || []).map((a) => a.name).filter(Boolean);
+  return names.length ? names.join(", ") : fallback;
 }

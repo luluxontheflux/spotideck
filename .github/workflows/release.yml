@@ -29,16 +29,12 @@ jobs:
 
       - name: Package
         run: |
-          zip -q -r spotideck.zip \
-            plugin.json \
-            package.json \
-            main.py \
-            spotify_backend.py \
-            spotify_overlay.py \
-            dim_overlay.py \
-            dist/index.js \
-            LICENSE \
-            README.md
+          mkdir -p stage/SpotiDeck/dist
+          cp plugin.json package.json main.py updater.py spotify_backend.py \
+            spotify_overlay.py dim_overlay.py LICENSE README.md \
+            stage/SpotiDeck/
+          cp dist/index.js stage/SpotiDeck/dist/index.js
+          (cd stage && zip -q -r ../spotideck.zip SpotiDeck)
 
       - name: Upload release asset
         uses: softprops/action-gh-release@v2

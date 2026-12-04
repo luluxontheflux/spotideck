@@ -11,14 +11,35 @@ Closing the QAM / unloading the plugin never kills Spotify.
 import os
 import sys
 import time
+import json
+import re
+import base64
+import shutil
+import socket
+import struct
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
 import asyncio
 import threading
+import faulthandler
+import signal
 
 # Make the sibling module importable regardless of Decky's cwd.
 sys.path.append(os.path.dirname(__file__))
 
+# Debug aid: `kill -USR1 <pid>` dumps every thread's Python stack to the Decky
+# journal. Handy when the event loop looks wedged; it never stops the plugin.
+try:
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
+except Exception:
+    pass
+
 import decky  # noqa: E402
 import spotify_backend as sb  # noqa: E402
+import updater  # noqa: E402
 
 # The floating overlay module is kept only to clean up leftovers from older
 # builds (gamescope atoms, reparented Spotify window). It is no longer shown:
@@ -35,6 +56,15 @@ POLL_INTERVAL = 1.0
 def _status() -> dict:
     """MPRIS status + Liked Songs (never blocks on the CDP heart read)."""
     status = sb.get_status()
+    try:
+        ctx = sb.get_track_context(status.get("trackId", ""))
+        status["albumUri"] = ctx.get("album", "")
+        status["artists"] = ctx.get("artists", [])
+        status["artistImg"] = ctx.get("artistImg", "")
+    except Exception:
+        status["albumUri"] = ""
+        status["artists"] = []
+        status["artistImg"] = ""
     try:
         liked, can_like, pending = sb.get_liked_fast(
             sb.track_key(status.get("trackId", ""))
@@ -63,6 +93,9 @@ class Plugin:
         # Instant updates: the D-Bus watcher thread wakes the poll loop.
         self._loop = None
         self._wake = None
+        # Metadata changes are tracked separately so a burst of wakeups
+        # coalesces into one status read (and one liked-cache invalidation).
+        self._meta = threading.Event()
         self._signal_stop = threading.Event()
         self._signal_thread = None
         self._liked_task = None
@@ -84,7 +117,9 @@ class Plugin:
         if loop is None or wake is None or loop.is_closed():
             return
         try:
-            loop.call_soon_threadsafe(wake.put_nowait, bool(metadata))
+            if metadata:
+                self._meta.set()
+            loop.call_soon_threadsafe(wake.set)
         except Exception:
             pass
 
@@ -94,7 +129,7 @@ class Plugin:
         if loop is None or wake is None or loop.is_closed():
             return
         try:
-            loop.call_soon_threadsafe(wake.put_nowait, None)
+            loop.call_soon_threadsafe(wake.set)
         except Exception:
             pass
 
@@ -115,21 +150,24 @@ class Plugin:
 
     async def _poll_loop(self):
         while not self._stop:
-            metadata = False
             try:
-                value = await asyncio.wait_for(
-                    self._wake.get(), timeout=POLL_INTERVAL
+                await asyncio.wait_for(
+                    self._wake.wait(), timeout=POLL_INTERVAL
                 )
-                metadata = value is True
-                # Coalesce bursts (skip spam, volume drag): one read is enough.
-                while not self._wake.empty():
-                    metadata = metadata or (self._wake.get_nowait() is True)
             except asyncio.TimeoutError:
                 pass
+            self._wake.clear()
+            metadata = self._meta.is_set()
+            if metadata:
+                self._meta.clear()
             try:
-                if metadata:
-                    sb.invalidate_liked()
                 status = await asyncio.to_thread(_status)
+                if metadata:
+                    # Same-track signals (seek, like, volume) must not blink
+                    # the heart off; only a real track change clears it.
+                    sb.invalidate_liked(status.get("trackId", ""))
+                    # A new track also refreshes the queue cache (next/prev).
+                    sb.refresh_context(status.get("trackId", ""))
                 if status.get("connected"):
                     self._last_playing = bool(status.get("playing"))
                 if status.pop("likedPending", False):
@@ -192,7 +230,11 @@ class Plugin:
     async def _main(self):
         self._stop = False
         self._loop = asyncio.get_running_loop()
-        self._wake = asyncio.Queue()
+        self._wake = asyncio.Event()
+        self._meta.clear()
+        # The track context thread wakes the poll as soon as the artist list
+        # (then the avatar) lands, instead of waiting for the next tick.
+        sb.set_context_ready_callback(self._kick)
         decky.logger.info("[SpotiDeck] backend starting")
         # A previous run may have left the overlay atoms / dim layer behind
         # (plugin reload, crash, or a switch back to Desktop Mode).
@@ -227,14 +269,21 @@ class Plugin:
                 except asyncio.CancelledError:
                     pass
         self._liked_task = None
+        # Decky kills a plugin that takes more than 5 s to unload. Keep this
+        # path short: a to_thread call cannot be cancelled, so bound both the
+        # watcher join and the legacy overlay cleanup.
         if self._signal_thread is not None and self._signal_thread.is_alive():
-            await asyncio.to_thread(self._signal_thread.join, 2.5)
+            await asyncio.to_thread(self._signal_thread.join, 1.0)
         self._signal_thread = None
         self._loop = None
         self._wake = None
+        self._meta.clear()
+        sb.set_context_ready_callback(None)
         if overlay is not None:
             try:
-                await asyncio.to_thread(overlay.cleanup)
+                await asyncio.wait_for(
+                    asyncio.to_thread(overlay.cleanup), timeout=1.5
+                )
             except Exception:
                 pass
 
@@ -245,8 +294,16 @@ class Plugin:
     # Methods exposed to the frontend
     # ------------------------------------------------------------------ #
     async def get_status(self):
-        await self._ensure()
+        # Never block the UI on `_ensure`: `_startup` already brings Spotify
+        # up in the background, and a slow/hung ensure would leave the QAM
+        # spinning on "Connecting to Spotify…" forever. Reading MPRIS directly
+        # is quick and returns connected=true as soon as Spotify is ready.
         return await asyncio.to_thread(_status)
+
+    async def get_locale(self):
+        # No _ensure here: this is called while the UI boots, and Spotify may
+        # still be starting. It simply falls back to English for now.
+        return await asyncio.to_thread(sb.get_locale)
 
     async def play(self):
         await self._ensure()
@@ -354,6 +411,41 @@ class Plugin:
         self._log_browse("browse_recent", res)
         return res
 
+    # "Add to playlist" picker: list playlists + membership, append a track,
+    # or create a playlist and put the current track in it.
+    async def playlist_picker(self, track_id: str):
+        await self._ensure()
+        res = await asyncio.to_thread(sb.playlist_picker, track_id)
+        self._log_browse("playlist_picker", res, f" {track_id!r}")
+        return res
+
+    async def playlist_add(self, track_id: str, playlist_uri: str):
+        await self._ensure()
+        res = await asyncio.to_thread(sb.playlist_add, track_id, playlist_uri)
+        decky.logger.info(
+            f"[SpotiDeck] playlist_add {playlist_uri} -> "
+            f"{'ok' if res.get('ok') else res.get('error')}"
+        )
+        return res
+
+    async def playlist_remove(self, track_id: str, playlist_uri: str):
+        await self._ensure()
+        res = await asyncio.to_thread(sb.playlist_remove, track_id, playlist_uri)
+        decky.logger.info(
+            f"[SpotiDeck] playlist_remove {playlist_uri} -> "
+            f"{'ok' if res.get('ok') else res.get('error')}"
+        )
+        return res
+
+    async def playlist_create(self, name: str, track_id: str):
+        await self._ensure()
+        res = await asyncio.to_thread(sb.playlist_create, name, track_id)
+        decky.logger.info(
+            f"[SpotiDeck] playlist_create -> "
+            f"{'ok' if res.get('playlist') else res.get('error')}"
+        )
+        return res
+
     async def play_uri(self, uri: str):
         await self._ensure()
         return await asyncio.to_thread(sb.play_uri, uri)
@@ -364,3 +456,17 @@ class Plugin:
         await asyncio.sleep(2)
         self._ready = False
         return await self._ensure()
+
+    # ------------------------------------------------------------------ #
+    # GitHub updates
+    # ------------------------------------------------------------------ #
+    async def check_update(self, force: bool = False):
+        """Latest GitHub release vs the installed version (cached 1 h)."""
+        return await updater.check(force)
+
+    async def apply_update(self, url: str):
+        """Download and unpack a release over the plugin directory."""
+        return await updater.apply(url)
+
+    async def get_version(self):
+        return updater.get_current_version()

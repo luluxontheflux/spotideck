@@ -14,6 +14,7 @@ import {
   type FC,
 } from "react";
 import type { SpotifyStatus } from "./api";
+import { artistsLabel } from "./format";
 import { prefetchUpcoming } from "./prefetch";
 
 /** What the toast shows: the track that just started. */
@@ -58,6 +59,11 @@ const TRAY_MS = TOAST_MS + 400;
 // Rapid prev/next settles first: one popup for the final track instead of a
 // queue of stale ones that Steam shows one after the other for seconds.
 const SETTLE_MS = 150;
+// MPRIS only exposes the first artist. The backend prefetches the queue, so
+// the full list is normally already there; when it is not (first track, CDP
+// slow), hold the toast briefly so it still names every artist from its first
+// frame instead of showing the main one and correcting itself.
+const ARTIST_WAIT_MS = 400;
 // Length of the exit fade, and how long a toast is pushed with. The pushed
 // duration is deliberately huge: Steam must never remove the popup on its own
 // while prev/next are spamming. The component closes it itself (see below).
@@ -377,6 +383,37 @@ export function showNowPlayingToast(track: NowPlayingTrack): void {
 }
 
 /**
+ * Updates the current toast (visible or queued) with richer metadata, e.g.
+ * when the full artist list arrives a moment after the first MPRIS event.
+ * Never opens a new toast on its own.
+ */
+export function refreshNowPlayingToast(track: NowPlayingTrack): void {
+  // A toast still waiting out the debounce must carry the new text too.
+  if (pendingTrack && pendingTrack.trackId === track.trackId) {
+    pendingTrack = track;
+  }
+  setLiveTrack(track);
+  const body = [track.artist, track.album].filter(Boolean).join(" — ");
+  if (dismissVisible && !closing) {
+    if (lastData) {
+      lastData.title = track.title;
+      lastData.body = body;
+    }
+    return;
+  }
+  const g = globalThis as ToastHost;
+  const queued = g.NotificationStore?.m_rgNotificationToasts?.find(
+    (n) => n?.data?.spotideckNowPlaying
+  );
+  if (queued?.data) {
+    queued.data.title = track.title;
+    queued.data.body = body;
+    queued.data.spotideckNowPlaying = track;
+    lastData = queued.data;
+  }
+}
+
+/**
  * Coalesces rapid prev/next into one popup for the final track. A normal skip
  * only waits SETTLE_MS (barely perceptible); a new track after that updates
  * the visible card in place.
@@ -440,6 +477,7 @@ export function installNowPlayingToast(): () => void {
     done = true;
     removeEventListener("spotify_update", listener);
     patch?.unpatch();
+    clearPendingArtist();
     resetToastQueue();
     g.__spotideckSoundCleanup?.();
     if (g.__spotideckToastCleanup === cleanup) {
@@ -504,27 +542,83 @@ export function installNowPlayingToast(): () => void {
   // The backend polls even with the QAM closed, so track changes are caught
   // here rather than inside the panel.
   let lastTrackId = "";
+  let lastArtistLine = "";
   let primed = false;
+  // Held track while waiting for Spicetify's complete artist list.
+  let pendingArtistTrack: NowPlayingTrack | null = null;
+  let pendingArtistTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearPendingArtist = () => {
+    if (pendingArtistTimer !== undefined) {
+      clearTimeout(pendingArtistTimer);
+      pendingArtistTimer = undefined;
+    }
+    pendingArtistTrack = null;
+  };
+  const showPendingArtist = () => {
+    if (pendingArtistTimer !== undefined) {
+      clearTimeout(pendingArtistTimer);
+      pendingArtistTimer = undefined;
+    }
+    const track = pendingArtistTrack;
+    pendingArtistTrack = null;
+    if (track) queueNowPlayingToast(track);
+  };
   const onUpdate = (status: SpotifyStatus) => {
     if (!status.connected || !status.trackId) return;
+    const artistLine = artistsLabel(status.artists, status.artist);
     if (!primed) {
       primed = true;
       lastTrackId = status.trackId;
+      lastArtistLine = artistLine;
       // Warm the covers of what comes next: the first skip is then instant.
       prefetchUpcoming();
       return;
     }
-    if (status.trackId === lastTrackId) return;
-    lastTrackId = status.trackId;
-    prefetchUpcoming();
-    if (!status.playing || !status.title) return;
-    queueNowPlayingToast({
-      trackId: status.trackId,
-      title: status.title,
-      artist: status.artist,
-      album: status.album,
-      artUrl: status.artUrl,
-    });
+    if (status.trackId !== lastTrackId) {
+      lastTrackId = status.trackId;
+      lastArtistLine = artistLine;
+      clearPendingArtist();
+      prefetchUpcoming();
+      if (!status.playing || !status.title) return;
+      const track: NowPlayingTrack = {
+        trackId: status.trackId,
+        title: status.title,
+        artist: artistLine,
+        album: status.album,
+        artUrl: status.artUrl,
+      };
+      if (status.artists.length) {
+        queueNowPlayingToast(track);
+      } else {
+        // MPRIS only has the main artist: give the backend a beat to deliver
+        // the full list, then show anyway so the toast never goes missing.
+        pendingArtistTrack = track;
+        pendingArtistTimer = setTimeout(() => {
+          pendingArtistTimer = undefined;
+          showPendingArtist();
+        }, ARTIST_WAIT_MS);
+      }
+      return;
+    }
+    // Same track: the complete list landed while the toast was held.
+    if (pendingArtistTrack && status.artists.length) {
+      lastArtistLine = artistLine;
+      pendingArtistTrack = { ...pendingArtistTrack, artist: artistLine };
+      showPendingArtist();
+      return;
+    }
+    // The toast was already shown with the fallback (context failed or was
+    // slow): update it in place when the full list finally arrives.
+    if (status.artists.length && artistLine !== lastArtistLine) {
+      lastArtistLine = artistLine;
+      refreshNowPlayingToast({
+        trackId: status.trackId,
+        title: status.title,
+        artist: artistLine,
+        album: status.album,
+        artUrl: status.artUrl,
+      });
+    }
   };
   const listener = addEventListener<[SpotifyStatus]>(
     "spotify_update",

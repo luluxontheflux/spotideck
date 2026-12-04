@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the plugin and produce a Decky-installable zip (plugin.json at zip root).
+# Build the plugin and produce a Decky-installable zip (SpotiDeck/ at zip root).
 # Usage: ./release.sh
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -13,16 +13,14 @@ bun run build
 
 echo "==> Packaging $NAME.zip"
 rm -f "$NAME.zip"
-zip -q -r "$NAME.zip" \
-  plugin.json \
-  package.json \
-  main.py \
-  spotify_backend.py \
-  spotify_overlay.py \
-  dim_overlay.py \
-  dist/index.js \
-  LICENSE \
-  README.md
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+mkdir -p "$STAGE/SpotiDeck/dist"
+cp plugin.json package.json main.py updater.py spotify_backend.py \
+  spotify_overlay.py dim_overlay.py LICENSE README.md \
+  "$STAGE/SpotiDeck/"
+cp dist/index.js "$STAGE/SpotiDeck/dist/index.js"
+(cd "$STAGE" && zip -q -r "$OLDPWD/$NAME.zip" SpotiDeck)
 
 echo "==> OK: $NAME.zip ($(du -h "$NAME.zip" | cut -f1))"
 echo

@@ -3,6 +3,8 @@ import { staticClasses } from "@decky/ui";
 import { FaSpotify } from "react-icons/fa";
 import { Panel } from "./components/Panel";
 import { installNowPlayingToast } from "./nowPlayingToast";
+import { resetPlaylistPicker } from "./components/PlaylistPicker";
+import { refreshLocale } from "./i18n";
 import { COLORS } from "./styles";
 
 const TitleView = () => (
@@ -16,6 +18,8 @@ const TitleView = () => (
 );
 
 export default definePlugin(() => {
+  // Follow the Spotify Flatpak's language (English fallback).
+  refreshLocale();
   const uninstallToast = installNowPlayingToast();
 
   return {
@@ -26,6 +30,7 @@ export default definePlugin(() => {
     onDismount() {
       // Deliberately does NOT stop Spotify: closing the QAM/plugin keeps music playing.
       uninstallToast();
+      resetPlaylistPicker();
     },
   };
 });

@@ -1,7 +1,7 @@
 {
   "name": "spotideck",
-  "version": "1.0.43",
-  "description": "Control your Spotify Flatpak from the Steam Deck Quick Access Menu",
+  "version": "1.2.0",
+  "description": "Spotify in the Steam Deck Quick Access Menu: playback, search, library, album/artist pages, playlists and one-click GitHub updates",
   "type": "module",
   "scripts": {
     "build": "rollup -c",

@@ -8,6 +8,8 @@ import {
   showModal,
   TextField,
 } from "@decky/ui";
+import { t, useLang } from "../i18n";
+import { promptClosed, promptOpened, promptTornDown } from "../qam";
 
 // Small Steam modal used only to type the query with the on-screen keyboard.
 // The search itself runs in the QAM behind the modal, so the results appear in
@@ -19,7 +21,8 @@ type Props = {
   initial: string;
   onSubmit: (query: string) => void;
   onQuery?: (query: string) => void;
-  closeModal?: () => void;
+  /** Called on cancel/close with whatever is currently typed. */
+  closeModal?: (value?: string) => void;
 };
 
 const SearchPrompt: FC<Props> = ({
@@ -29,6 +32,12 @@ const SearchPrompt: FC<Props> = ({
   closeModal,
 }) => {
   const [value, setValue] = useState(initial);
+  useLang();
+
+  // If Steam tears the QAM down while this prompt is open (Steam button,
+  // another tab), remember it as a real leave. A normal close goes through
+  // openSearchPrompt()'s close() first, so this cleanup is a no-op then.
+  useEffect(() => () => promptTornDown(), []);
   const fieldRef = useRef<any>(null);
   const submitRef = useRef<() => void>(() => {});
   const queryRef = useRef(onQuery);
@@ -93,8 +102,8 @@ const SearchPrompt: FC<Props> = ({
 
   return (
     <ModalRoot
-      closeModal={closeModal}
-      onCancel={() => closeModal?.()}
+      closeModal={() => closeModal?.(value)}
+      onCancel={() => closeModal?.(value)}
       onOK={submit}
       bOKDisabled={!value.trim()}
     >
@@ -105,14 +114,14 @@ const SearchPrompt: FC<Props> = ({
               {...({ ref: fieldRef } as any)}
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              placeholder="Artiste, titre, album…"
+              placeholder={t("searchPlaceholder")}
               spellcheck={false}
             />
           </Focusable>
         </DialogControlsSection>
         <DialogControlsSection>
           <DialogButton onClick={submit} disabled={!value.trim()}>
-            Chercher
+            {t("searchAction")}
           </DialogButton>
         </DialogControlsSection>
       </DialogBody>
@@ -123,21 +132,36 @@ const SearchPrompt: FC<Props> = ({
 export function openSearchPrompt(
   initial: string,
   onSubmit: (query: string) => void,
-  onQuery?: (query: string) => void
+  onQuery?: (query: string) => void,
+  onDismiss?: (value: string) => void
 ): void {
-  let close: (() => void) | undefined;
+  let close: ((submitted?: boolean, value?: string) => void) | undefined;
+  let closed = false;
+  promptOpened();
   const result = showModal(
     <SearchPrompt
       initial={initial}
       onQuery={onQuery}
       onSubmit={(q) => {
-        close?.();
+        close?.(true, q);
         onSubmit(q);
       }}
-      closeModal={() => close?.()}
+      closeModal={(value) => close?.(false, value ?? "")}
     />,
     undefined,
-    { bNeverPopOut: true, strTitle: "Rechercher" }
+    { bNeverPopOut: true, strTitle: t("searchTitle") }
   );
-  close = () => result.Close();
+  close = (submitted = false, value = "") => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    promptClosed();
+    result.Close();
+    // Empty / cancelled search: let the panel go back to the tab it came
+    // from instead of leaving an empty "Rechercher" page behind.
+    if (!submitted) {
+      onDismiss?.(value);
+    }
+  };
 }

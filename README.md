@@ -16,7 +16,11 @@ A Decky Loader plugin that integrates Spotify into the Steam Deck Gaming Mode Qu
 - **MPRIS Control**: Full playback control via D-Bus MPRIS (Play/Pause, Next, Previous, Seek, Volume)
 - **Real-time Updates**: Live track info, progress, and status via D-Bus PropertiesChanged signals
 - **Native UI**: SteamOS-styled compact interface with album art, track info, progress bar, and controls
+- **Album / Artist Shortcuts**: Two QAM-wide buttons under the transport controls open the current track's album or artist page (a native list menu picks the artist when there are several)
 - **Like Button**: Like/unlike the current track (shown only when Spotify exposes it)
+- **Add to Playlist**: Check/uncheck one or more playlists (already-added state included) or create a new one from the QAM
+- **GitHub Updates**: Checks the latest GitHub release and shows an **Install** button above the cover; downloads and installs it in place, then reloads the plugin
+- **Spotify Language**: Follows the Spotify Flatpak language (English and French; other locales fall back to English)
 - **Background Operation**: Spotify keeps running when QAM is closed
 - **No Steam Integration**: Doesn't add Spotify to Steam library or create shortcuts
 
@@ -46,6 +50,17 @@ bun install
 bun run build
 ./install.sh   # copies the plugin into ~/homebrew/plugins and restarts Decky
 ```
+
+## Updates
+
+SpotiDeck checks the latest GitHub release when the panel opens. When a newer
+version exists, a green **Update vX available — Install** button appears above
+the album cover. One click downloads the release ZIP, installs it over the
+plugin directory, and asks Decky to reload the plugin. Reopen the Quick Access
+Menu to use the new version.
+
+The check is cached for one hour and stays silent when offline or when GitHub
+cannot be reached.
 
 ## Usage
 

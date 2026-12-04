@@ -3,6 +3,7 @@ import {
   ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -12,13 +13,16 @@ import { FaArrowLeft, FaHistory, FaPlay, FaSearch } from "react-icons/fa";
 import { IoLibrary } from "react-icons/io5";
 import * as api from "../api";
 import { BrowseItem } from "../api";
-import { formatLong } from "../format";
+import { formatTime } from "../format";
+import { t, useLang } from "../i18n";
 import { openSearchPrompt } from "./SearchPrompt";
 import {
+  browseBack,
   browseCover,
   browseCoverBig,
   browseEmpty,
   browseHeader,
+  browsePageActions,
   browseRow,
   browseRowDur,
   browsePlayAll,
@@ -42,7 +46,7 @@ import {
 
 type Tab = "recent" | "search" | "library";
 
-type Page =
+export type BrowsePage =
   | { kind: "root" }
   | { kind: "artist"; id: string }
   | { kind: "album"; id: string }
@@ -55,20 +59,30 @@ type Page =
 // sees the update and the user stays on "Rechercher" with the results.
 type BrowseStore = {
   tab: Tab;
+  // Tab to return to when the search prompt is dismissed empty.
+  prevTab: Tab;
+  page: BrowsePage;
   query: string;
   search: api.SearchResult | null;
   searching: boolean;
   recent: BrowseItem[] | null;
   library: api.LibraryPage | null;
+  resetSeq: number;
+  /** Bumped when the panel should scroll back to the very top. */
+  topSeq: number;
 };
 
 let browseStore: BrowseStore = {
   tab: "recent",
+  prevTab: "recent",
+  page: { kind: "root" },
   query: "",
   search: null,
   searching: false,
   recent: null,
   library: null,
+  resetSeq: 0,
+  topSeq: 0,
 };
 
 // Monotonic id so a slow search cannot overwrite a newer one.
@@ -76,6 +90,9 @@ let searchSeq = 0;
 // The prompt can fire the same query twice (live search + Enter); only the
 // first one is sent to Spotify.
 let inflightSearch = "";
+// Last topSeq handled, kept outside React so a remount (Steam modal) does not
+// replay an old scroll request.
+let lastTopHandled = 0;
 const browseSubs = new Set<() => void>();
 
 function browseSubscribe(cb: () => void): () => void {
@@ -92,6 +109,29 @@ function browseSnapshot(): BrowseStore {
 function browseUpdate(patch: Partial<BrowseStore>): void {
   browseStore = { ...browseStore, ...patch };
   browseSubs.forEach((cb) => cb());
+}
+
+/** Back to the first page: Recent tab, root list, no opened album/playlist. */
+export function resetBrowseView(): void {
+  // Drop an in-flight search too: its result must not repopulate the tab
+  // after the reset.
+  searchSeq++;
+  inflightSearch = "";
+  browseUpdate({
+    tab: "recent",
+    prevTab: "recent",
+    page: { kind: "root" },
+    query: "",
+    search: null,
+    searching: false,
+    resetSeq: browseStore.resetSeq + 1,
+    topSeq: browseStore.topSeq + 1,
+  });
+}
+
+/** Open an album / artist / playlist page from outside the browse tabs. */
+export function openBrowsePage(page: BrowsePage): void {
+  browseUpdate({ page });
 }
 
 const Cover: FC<{ src: string; big?: boolean }> = ({ src, big }) => {
@@ -116,10 +156,10 @@ const Row: FC<{ item: BrowseItem; onSelect: (item: BrowseItem) => void }> = ({
   item,
   onSelect,
 }) => {
-  // Total length next to album / EP / playlist names (not on tracks/artists).
+  // Exact length on the right: track time, or album/playlist total.
   const dur =
-    item.kind === "album" || item.kind === "playlist"
-      ? formatLong(item.durationMs || 0)
+    item.kind !== "artist" && item.durationMs
+      ? formatTime(item.durationMs)
       : "";
   return (
     <DialogButton
@@ -159,17 +199,30 @@ const Section: FC<{
   );
 };
 
-const BackRow: FC<{ onClick: () => void }> = ({ onClick }) => (
-  <DialogButton
-    className="spotideck-row"
-    style={{ ...browseRow, minHeight: "36px", marginTop: "10px" }}
-    onClick={onClick}
-  >
-    <FaArrowLeft size={12} />
-    <div style={browseRowText}>
-      <div style={browseRowTitle}>Retour</div>
-    </div>
-  </DialogButton>
+// "Retour" and "Tout lire" share one row under the cover, so the page opens
+// on the artwork and both actions stay reachable without scrolling back up.
+const PageActions: FC<{ uri: string; onBack: () => void }> = ({
+  uri,
+  onBack,
+}) => (
+  <Focusable flow-children="row" style={browsePageActions}>
+    <DialogButton className="spotideck-row" style={browseBack} onClick={onBack}>
+      <FaArrowLeft size={12} />
+      <div style={{ ...browseRowTitle, fontSize: "11px", lineHeight: "14px" }}>
+        {t("back")}
+      </div>
+    </DialogButton>
+    <DialogButton
+      className="spotideck-row"
+      style={browsePlayAll}
+      onClick={() => api.playUri(uri)}
+    >
+      <FaPlay size={11} />
+      <div style={{ ...browseRowTitle, fontSize: "11px", lineHeight: "14px" }}>
+        {t("playAll")}
+      </div>
+    </DialogButton>
+  </Focusable>
 );
 
 const Note: FC<{ text: string }> = ({ text }) => (
@@ -192,36 +245,168 @@ const Header: FC<{ img: string; name: string; sub: string }> = ({
   </div>
 );
 
-const PlayAll: FC<{ uri: string }> = ({ uri }) => (
-  <DialogButton
-    className="spotideck-row"
-    style={browsePlayAll}
-    onClick={() => api.playUri(uri)}
-  >
-    <FaPlay size={11} />
-    <div style={browseRowText}>
-      <div style={{ ...browseRowTitle, fontSize: "11px", lineHeight: "14px" }}>
-        Tout lire
-      </div>
-    </div>
-  </DialogButton>
-);
-
-const TABS: { id: Tab; label: string; icon: ReactNode }[] = [
-  { id: "recent", label: "Récents", icon: <FaHistory size={11} /> },
-  { id: "search", label: "Rechercher", icon: <FaSearch size={11} /> },
-  { id: "library", label: "Bibliothèque", icon: <IoLibrary size={12} /> },
+const TABS: {
+  id: Tab;
+  label: "tabRecent" | "tabSearch" | "tabLibrary";
+  icon: ReactNode;
+}[] = [
+  { id: "recent", label: "tabRecent", icon: <FaHistory size={11} /> },
+  { id: "search", label: "tabSearch", icon: <FaSearch size={11} /> },
+  { id: "library", label: "tabLibrary", icon: <IoLibrary size={12} /> },
 ];
 
 export const Browse: FC = () => {
-  const { tab, query, search, searching, recent, library } =
-    useSyncExternalStore(browseSubscribe, browseSnapshot);
-  const [page, setPage] = useState<Page>({ kind: "root" });
+  const {
+    tab,
+    page,
+    query,
+    search,
+    searching,
+    recent,
+    library,
+    resetSeq,
+    topSeq,
+  } = useSyncExternalStore(browseSubscribe, browseSnapshot);
+  useLang();
+  const setPage = useCallback((next: BrowsePage) => {
+    browseUpdate({ page: next });
+  }, []);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  // Back (and an empty search) must land on the very top of the plugin, with
+  // the cover visible, instead of keeping the previous page's scroll offset.
+  const scrollToTop = useCallback(() => {
+    let parent = rootRef.current?.parentElement ?? null;
+    while (parent) {
+      const style = getComputedStyle(parent);
+      if (
+        (style.overflowY === "auto" || style.overflowY === "scroll") &&
+        parent.scrollHeight > parent.clientHeight + 1
+      ) {
+        parent.scrollTop = 0;
+        return;
+      }
+      parent = parent.parentElement;
+    }
+    window.scrollTo(0, 0);
+  }, []);
+  // A store bump also survives the QAM remount that happens while a Steam
+  // modal is open: the fresh Browse instance runs this effect on mount.
+  useEffect(() => {
+    if (topSeq === 0 || topSeq === lastTopHandled) {
+      return;
+    }
+    lastTopHandled = topSeq;
+    const raf = requestAnimationFrame(scrollToTop);
+    return () => cancelAnimationFrame(raf);
+  }, [topSeq, scrollToTop]);
   const [artistPage, setArtistPage] = useState<api.ArtistPage | null>(null);
   const [listPage, setListPage] = useState<api.TrackListPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const seqRef = useRef<Record<string, number>>({});
+  const pageTopRef = useRef<HTMLDivElement | null>(null);
+
+  // Opening an album / playlist keeps the QAM scroll offset, which drops the
+  // user at the bottom of the new page. Pin the page top to the top of the
+  // scroll panel, and keep it there while the list grows (loading -> loaded):
+  // otherwise the short "Loading…" frame lets the player come back and the
+  // page lands a little too low.
+  useLayoutEffect(() => {
+    if (page.kind === "root") {
+      return;
+    }
+    const el = pageTopRef.current;
+    if (!el) {
+      return;
+    }
+    let alive = true;
+    const align = () => {
+      const top = pageTopRef.current;
+      if (!alive || !top) {
+        return;
+      }
+      top.scrollIntoView({ block: "start" });
+      // Steam's QAM scroll panel sometimes ignores scrollIntoView; align the
+      // page top with the first scrollable ancestor as a fallback.
+      let parent = top.parentElement;
+      while (parent) {
+        const style = getComputedStyle(parent);
+        if (
+          (style.overflowY === "auto" || style.overflowY === "scroll") &&
+          parent.scrollHeight > parent.clientHeight + 1
+        ) {
+          // Decky's plugin title bar is sticky at the top of that scroll
+          // panel. Without this offset the page header lands underneath it.
+          let host: HTMLElement = top;
+          while (host.parentElement && host.parentElement !== parent) {
+            host = host.parentElement;
+          }
+          const base = parent.getBoundingClientRect().top;
+          let sticky = 0;
+          for (const el of Array.from(host.children)) {
+            const s = getComputedStyle(el);
+            if (s.position !== "sticky" && s.position !== "fixed") {
+              continue;
+            }
+            const r = el.getBoundingClientRect();
+            if (r.height <= 0 || r.top > base + 1 || r.bottom <= base) {
+              continue;
+            }
+            // Decky paints the sticky plugin title on a black ::after that is
+            // shorter than the element (the last pixels are a transparent
+            // spacer). Align on the painted part so no previous row shows.
+            const after = getComputedStyle(el, "::after");
+            const painted =
+              after.position === "absolute" &&
+              after.top === "0px" &&
+              after.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+              parseFloat(after.height) > 0
+                ? parseFloat(after.height)
+                : r.height;
+            sticky = Math.max(sticky, painted);
+          }
+          // Keep a small breathing gap below Decky's sticky back/title bar:
+          // the page header (cover/pfp) should not sit right under it.
+          parent.scrollTop +=
+            top.getBoundingClientRect().top - base - sticky - 12;
+          break;
+        }
+        parent = parent.parentElement;
+      }
+    };
+    align();
+    // Two frames catch the first paint; the observer catches the data landing
+    // (the list changes height after the "Loading…" placeholder).
+    const raf = requestAnimationFrame(() => {
+      align();
+      requestAnimationFrame(align);
+    });
+    const observer = new ResizeObserver(align);
+    observer.observe(el);
+    const timer = window.setTimeout(() => observer.disconnect(), 2500);
+    return () => {
+      alive = false;
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [page, listPage, artistPage]);
+
+  // The panel asks for the first page when it is opened again. Skip the
+  // initial mount: a page can be opened *before* this component remounts
+  // (picking an artist from the native menu), and resetting here would throw
+  // that page away. resetBrowseView() already stores the root page itself.
+  const lastResetSeq = useRef(resetSeq);
+  useEffect(() => {
+    if (resetSeq === lastResetSeq.current) {
+      return;
+    }
+    lastResetSeq.current = resetSeq;
+    setPage({ kind: "root" });
+    setArtistPage(null);
+    setListPage(null);
+    setError("");
+  }, [resetSeq]);
 
   const setTab = useCallback((next: Tab) => {
     // An empty cache means Spotify answered while it was still starting:
@@ -278,15 +463,15 @@ export const Browse: FC = () => {
         return null;
       }
       if (res === null) {
-        setError("Impossible de joindre Spotify.");
+        setError(t("cannotReachSpotify"));
       } else if (err) {
         setError(
           err === "cdp" || err === "no-spicetify"
-            ? "Spotify ne répond pas (CDP/Spicetify). Relance Spotify."
+            ? t("spotifyNotResponding")
             : err === "logged-out"
-            ? "Spotify n'est pas connecté : ouvre Spotify et reconnecte-toi."
+            ? t("spotifyLoggedOut")
             : err === "search-failed"
-            ? "La recherche Spotify a échoué, réessaie."
+            ? t("searchFailed")
             : err
         );
       }
@@ -403,9 +588,9 @@ export const Browse: FC = () => {
       run(() => api.browseLiked(), "liked").then((res) => {
         if (res) {
           setListPage({
-            name: "Titres likés",
+            name: t("likedTracks"),
             img: "",
-            sub: `${(res.tracks || []).length} titres`,
+            sub: t("trackCount", { n: (res.tracks || []).length }),
             tracks: res.tracks || [],
           });
         }
@@ -428,12 +613,17 @@ export const Browse: FC = () => {
     }
   }, []);
 
-  const back = useCallback(() => setPage({ kind: "root" }), []);
+  const back = useCallback(() => {
+    setPage({ kind: "root" });
+    // The root list may be shorter than the page we came from: ask for a
+    // scroll-to-top on the next frame so the cover is visible again.
+    browseUpdate({ topSeq: browseStore.topSeq + 1 });
+  }, []);
 
-  const loadingText = loading ? "Chargement…" : "Rien à afficher";
+  const loadingText = loading ? t("loading") : t("nothingToShow");
 
   return (
-    <div>
+    <div ref={rootRef}>
       {/* Steam's focus style is a light grey; the user wants pure white. */}
       <style>{`
         .spotideck-row.gpfocus,
@@ -448,49 +638,79 @@ export const Browse: FC = () => {
             key={id}
             style={tab === id ? browseTabActive : browseTab}
             onClick={() => {
+              if (id === "search") {
+                // Remember where we came from: cancelling an empty search
+                // returns there, at the top, instead of leaving an empty
+                // "Search" tab behind.
+                if (tab !== "search") {
+                  browseUpdate({ prevTab: tab });
+                }
+                setTab("search");
+                setPage({ kind: "root" });
+                openSearchPrompt(query, doSearch, doSearch, (value) => {
+                  if (value.trim()) {
+                    return;
+                  }
+                  setTab(browseStore.prevTab);
+                  setPage({ kind: "root" });
+                  browseUpdate({ topSeq: browseStore.topSeq + 1 });
+                });
+                return;
+              }
               setTab(id);
               setPage({ kind: "root" });
-              if (id === "search") {
-                openSearchPrompt(query, doSearch, doSearch);
-              }
             }}
           >
             {icon}
-            <span>{label}</span>
+            <span>{t(label)}</span>
           </DialogButton>
         ))}
       </Focusable>
 
+      <div
+        ref={pageTopRef}
+        // Short pages (a single, a 2-track album) must still be tall enough
+        // for the page top to reach the top of the scroll panel.
+        style={page.kind === "root" ? undefined : { minHeight: "100vh" }}
+      >
       {page.kind === "root" && tab === "search" && (
         <>
           {search ? (
             <>
               <Section
-                title="Artistes"
+                title={t("sectionArtists")}
                 items={search.artists}
                 onSelect={openItem}
               />
-              <Section title="Titres" items={search.tracks} onSelect={openItem} />
-              <Section title="Albums" items={search.albums} onSelect={openItem} />
               <Section
-                title="Playlists"
+                title={t("sectionTracks")}
+                items={search.tracks}
+                onSelect={openItem}
+              />
+              <Section
+                title={t("sectionAlbums")}
+                items={search.albums}
+                onSelect={openItem}
+              />
+              <Section
+                title={t("sectionPlaylists")}
                 items={search.playlists}
                 onSelect={openItem}
               />
               {!loading && !error && !search.tracks?.length &&
                 !search.artists?.length && !search.albums?.length &&
-                !search.playlists?.length && <Note text="Aucun résultat" />}
+                !search.playlists?.length && <Note text={t("noResults")} />}
             </>
           ) : (
             <Note
               text={
                 searching || loading
-                  ? "Chargement…"
+                  ? t("loading")
                   : error
                   ? error
                   : query
-                  ? `Aucun résultat pour « ${query} »`
-                  : "Appuie sur Rechercher pour chercher un titre, un artiste, un album…"
+                  ? t("noResultsFor", { query })
+                  : t("searchHint")
               }
             />
           )}
@@ -503,13 +723,13 @@ export const Browse: FC = () => {
             <>
               {library.liked && (
                 <Section
-                  title="Ma musique"
+                  title={t("sectionMyMusic")}
                   items={[library.liked]}
                   onSelect={openItem}
                 />
               )}
               <Section
-                title="Playlists"
+                title={t("sectionPlaylists")}
                 items={library.playlists}
                 onSelect={openItem}
               />
@@ -525,37 +745,38 @@ export const Browse: FC = () => {
           {recent ? (
             recent.length > 0 ? (
               <Section
-                title="Écoutés récemment"
+                title={t("sectionRecent")}
                 items={recent}
                 onSelect={openItem}
               />
             ) : (
-              <Note text="Aucun titre récent" />
+              <Note text={t("noRecent")} />
             )
           ) : (
-            <Note text="Chargement…" />
+            <Note text={t("loading")} />
           )}
         </>
       )}
 
       {page.kind === "artist" && (
         <>
-          <BackRow onClick={back} />
+          {artistPage ? (
+            <Header
+              img={artistPage.img}
+              name={artistPage.name}
+              sub={artistPage.sub}
+            />
+          ) : null}
+          <PageActions uri={`spotify:artist:${page.id}`} onBack={back} />
           {artistPage ? (
             <>
-              <Header
-                img={artistPage.img}
-                name={artistPage.name}
-                sub={artistPage.sub}
-              />
-              <PlayAll uri={`spotify:artist:${page.id}`} />
               <Section
-                title="Titres populaires"
+                title={t("sectionTopTracks")}
                 items={artistPage.top}
                 onSelect={openItem}
               />
               <Section
-                title="Discographie"
+                title={t("sectionDiscography")}
                 items={artistPage.albums}
                 onSelect={openItem}
               />
@@ -570,23 +791,23 @@ export const Browse: FC = () => {
         page.kind === "playlist" ||
         page.kind === "liked") && (
         <>
-          <BackRow onClick={back} />
           {listPage ? (
-            <>
-              <Header img={listPage.img} name={listPage.name} sub={listPage.sub} />
-              <PlayAll
-                uri={
-                  page.kind === "liked"
-                    ? "spotify:collection:tracks"
-                    : `spotify:${page.kind}:${page.id}`
-                }
-              />
-              <Section
-                title="Titres"
-                items={listPage.tracks}
-                onSelect={openItem}
-              />
-            </>
+            <Header img={listPage.img} name={listPage.name} sub={listPage.sub} />
+          ) : null}
+          <PageActions
+            uri={
+              page.kind === "liked"
+                ? "spotify:collection:tracks"
+                : `spotify:${page.kind}:${page.id}`
+            }
+            onBack={back}
+          />
+          {listPage ? (
+            <Section
+              title={t("sectionTracks")}
+              items={listPage.tracks}
+              onSelect={openItem}
+            />
           ) : (
             <Note text={loadingText} />
           )}
@@ -594,6 +815,7 @@ export const Browse: FC = () => {
       )}
 
       {error ? <Note text={error} /> : null}
+      </div>
     </div>
   );
 };

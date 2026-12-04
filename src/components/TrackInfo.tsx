@@ -1,5 +1,6 @@
 import { FC } from "react";
 import { Marquee } from "@decky/ui";
+import { t, useLang } from "../i18n";
 import {
   infoColumnCentered,
   titleStyleBig,
@@ -16,6 +17,7 @@ interface Props {
 
 /** Big centred player header: title, artist, then the album it comes from. */
 export const TrackInfo: FC<Props> = ({ title, artist, album, playing }) => {
+  useLang();
   return (
     <div style={infoColumnCentered}>
       <Marquee
@@ -26,7 +28,7 @@ export const TrackInfo: FC<Props> = ({ title, artist, album, playing }) => {
         speed={36}
         style={titleStyleBig}
       >
-        {title || "Nothing playing"}
+        {title || t("nothingPlaying")}
       </Marquee>
       <div style={artistStyleBig} title={artist}>
         {artist || "—"}

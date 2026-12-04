@@ -9,6 +9,7 @@ import {
   FaHeart,
   FaRegHeart,
 } from "react-icons/fa";
+import { MdPlaylistAdd } from "react-icons/md";
 import {
   controlsRow,
   controlButtonFirst,
@@ -21,6 +22,7 @@ import {
 interface Props {
   playing: boolean;
   shuffle: boolean;
+  canShuffle: boolean;
   liked: boolean | null;
   canLike: boolean;
   disabled: boolean;
@@ -29,6 +31,8 @@ interface Props {
   onPrevious: () => void;
   onToggleShuffle: () => void;
   onToggleLike: () => void;
+  canOpenPlaylists: boolean;
+  onOpenPlaylists: () => void;
 }
 
 // Native QAM buttons (DialogButton) so the theme/CSS Loader styles them like the
@@ -36,6 +40,7 @@ interface Props {
 export const Controls: FC<Props> = ({
   playing,
   shuffle,
+  canShuffle,
   liked,
   canLike,
   disabled,
@@ -44,12 +49,14 @@ export const Controls: FC<Props> = ({
   onPrevious,
   onToggleShuffle,
   onToggleLike,
+  canOpenPlaylists,
+  onOpenPlaylists,
 }) => {
   return (
     <Focusable flow-children="horizontal" style={controlsRow}>
       <DialogButton
         style={controlButtonFirst}
-        disabled={disabled}
+        disabled={disabled || !canShuffle}
         onClick={() => onToggleShuffle()}
       >
         {/* Always white, like the other transport icons: the small dot below
@@ -111,6 +118,15 @@ export const Controls: FC<Props> = ({
           )}
         </DialogButton>
       )}
+
+      {/* Add the current track to one or more playlists. */}
+      <DialogButton
+        style={controlButton}
+        disabled={!canOpenPlaylists}
+        onClick={() => onOpenPlaylists()}
+      >
+        <MdPlaylistAdd style={{ marginTop: "-4px", display: "block" }} />
+      </DialogButton>
     </Focusable>
   );
 };

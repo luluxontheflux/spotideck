@@ -71,6 +71,39 @@ export const playerCoverWrap: React.CSSProperties = {
   paddingTop: "2px",
 };
 
+// GitHub update banner, shown above the cover only when a newer release exists.
+export const updateBanner: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "8px",
+  width: "100%",
+  // Without border-box, width:100% + horizontal padding overflows the panel
+  // and the banner is clipped by the QAM edge.
+  boxSizing: "border-box",
+  minHeight: "34px",
+  padding: "6px 10px",
+  fontSize: "11px",
+  fontWeight: 600,
+  lineHeight: "15px",
+  textAlign: "center",
+  whiteSpace: "normal",
+  overflowWrap: "anywhere",
+  color: "#7CF2A8",
+  background: "rgba(30, 215, 96, 0.14)",
+  border: "1px solid rgba(30, 215, 96, 0.38)",
+  borderRadius: radius.md,
+  marginBottom: "2px",
+};
+
+export const updateError: React.CSSProperties = {
+  fontSize: "10px",
+  lineHeight: "14px",
+  color: "#ff8a8a",
+  padding: "0 2px",
+  wordBreak: "break-word",
+};
+
 export const bigArt: React.CSSProperties = {
   width: "100%",
   maxWidth: "220px",
@@ -154,7 +187,7 @@ export const controlButtonFirst: React.CSSProperties = {
   justifyContent: "center",
   padding: "5px 0px 0px 0px",
   minWidth: "0",
-  // Five transport buttons (shuffle/prev/play/next/like) share the row.
+  // Six buttons (shuffle/prev/play/next/like/playlist) share the row.
   flex: "1 1 0",
   maxWidth: "56px",
 };
@@ -162,6 +195,50 @@ export const controlButtonFirst: React.CSSProperties = {
 export const controlButton: React.CSSProperties = {
   ...controlButtonFirst,
   marginLeft: "4px",
+};
+
+// "Album page" / "Artist page" shortcuts under the controls: as thick as a
+// control button, split the QAM width evenly, and use the same compact look
+// as the Recent / Search / Library tabs.
+export const trackLinkRow: React.CSSProperties = {
+  display: "flex",
+  justifyContent: "center",
+  gap: "6px",
+  marginTop: "0px",
+  marginBottom: "6px",
+};
+
+export const trackLinkButton: React.CSSProperties = {
+  height: "30px",
+  minHeight: "30px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "4px",
+  padding: "0px 2px",
+  minWidth: "0",
+  flex: "1 1 0",
+  fontSize: "10px",
+  fontWeight: 600,
+};
+
+// Mini album cover / artist picture shown inside the two shortcut buttons.
+export const trackLinkArt: React.CSSProperties = {
+  width: "16px",
+  height: "16px",
+  borderRadius: "3px",
+  objectFit: "cover",
+  flexShrink: 0,
+  background: COLORS.artFallback,
+};
+
+export const trackLinkIcon: React.CSSProperties = {
+  width: "16px",
+  height: "16px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  flexShrink: 0,
 };
 
 // Shuffle: white icon + a small dot underneath when the mode is on.
@@ -200,7 +277,9 @@ export const centeredNotice: React.CSSProperties = {
 export const browseTabs: React.CSSProperties = {
   display: "flex",
   gap: "6px",
-  marginTop: "8px",
+  // A little air between the player controls and the tabs (and between the
+  // tabs and a page header below) so the panel does not feel cramped.
+  marginTop: "12px",
 };
 
 export const browseTab: React.CSSProperties = {
@@ -309,17 +388,42 @@ export const browseRowSub: React.CSSProperties = {
   whiteSpace: "nowrap",
 };
 
+// "Retour" + "Tout lire" side by side under the cover.
+export const browsePageActions: React.CSSProperties = {
+  display: "flex",
+  alignItems: "stretch",
+  gap: "6px",
+  marginBottom: "3px",
+};
+
+export const browseBack: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "6px",
+  flex: "1 1 0",
+  width: "auto",
+  minWidth: 0,
+  boxSizing: "border-box",
+  height: "34px",
+  minHeight: "34px",
+  padding: "2px 10px",
+  textAlign: "left",
+};
+
 // "Tout lire": same row look but slimmer, so it does not dwarf the track rows.
 export const browsePlayAll: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
-  justifyContent: "flex-start",
-  gap: "8px",
-  width: "100%",
+  justifyContent: "center",
+  gap: "6px",
+  flex: "1 1 0",
+  width: "auto",
+  minWidth: 0,
+  boxSizing: "border-box",
   height: "34px",
   minHeight: "34px",
   padding: "2px 10px",
-  marginBottom: "3px",
   textAlign: "left",
 };
 
@@ -327,8 +431,10 @@ export const browseHeader: React.CSSProperties = {
   display: "flex",
   alignItems: "center",
   gap: "12px",
-  marginTop: "8px",
-  marginBottom: "4px",
+  // Keep the album cover / artist pfp clearly below Decky's sticky back bar
+  // and the tab row.
+  marginTop: "14px",
+  marginBottom: "6px",
 };
 
 export const browseEmpty: React.CSSProperties = {
@@ -336,4 +442,101 @@ export const browseEmpty: React.CSSProperties = {
   fontSize: "11px",
   color: COLORS.textMuted,
   textAlign: "center",
+};
+
+// ── Add to playlist picker ──────────────────────────────────────────────────
+export const pickerHeader: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: "10px",
+  padding: "4px 2px 2px 2px",
+  marginTop: "2px",
+};
+
+export const pickerCover: React.CSSProperties = {
+  width: "42px",
+  height: "42px",
+  borderRadius: radius.sm,
+  objectFit: "cover",
+  flexShrink: 0,
+  background: COLORS.artFallback,
+};
+
+export const pickerCoverOutline: React.CSSProperties = {
+  ...pickerCover,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  color: "inherit",
+  background: "transparent",
+  border: "1px dashed currentColor",
+  opacity: 0.75,
+};
+
+// Same shape for "New playlist" and every playlist: a full-width Steam
+// button row with the cover on the left and the label next to it.
+export const pickerRow: React.CSSProperties = {
+  width: "100%",
+  minHeight: "52px",
+  padding: "4px 6px",
+  marginBottom: "2px",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-start",
+  textAlign: "left",
+};
+
+// Membership check at the right end of the row (Steam-style checkbox).
+export const pickerToggle: React.CSSProperties = {
+  width: "20px",
+  height: "20px",
+  borderRadius: "3px",
+  border: "1.5px solid currentColor",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  flexShrink: 0,
+  marginLeft: "10px",
+};
+
+export const pickerRowLabel: React.CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: "10px",
+  minWidth: 0,
+  flex: 1,
+};
+
+export const pickerNotice: React.CSSProperties = {
+  padding: "6px 4px 2px 4px",
+  fontSize: "11px",
+  lineHeight: "14px",
+  color: COLORS.textSecondary,
+  textAlign: "center",
+};
+
+export const pickerError: React.CSSProperties = {
+  ...pickerNotice,
+  color: "#ffb4b4",
+};
+
+export const pickerFooter: React.CSSProperties = {
+  display: "flex",
+  gap: "8px",
+  marginTop: "8px",
+  marginBottom: "2px",
+};
+
+export const pickerFooterButton: React.CSSProperties = {
+  flex: 1,
+  height: "34px",
+  minWidth: 0,
+  fontSize: "12px",
+  fontWeight: 600,
+};
+
+export const pickerFooterPrimary: React.CSSProperties = {
+  ...pickerFooterButton,
+  background: "#ffffff",
+  color: "#000000",
 };

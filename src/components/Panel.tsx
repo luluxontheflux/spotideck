@@ -1,11 +1,22 @@
-import { FC } from "react";
+import { FC, useEffect, useState } from "react";
 import { DialogButton, SliderField, SteamSpinner } from "@decky/ui";
+import { refreshLocale, t, useLang } from "../i18n";
 import { useSpotify } from "../hooks/useSpotify";
 import { AlbumArt } from "./AlbumArt";
 import { TrackInfo } from "./TrackInfo";
 import { Progress } from "./Progress";
 import { Controls } from "./Controls";
-import { Browse } from "./Browse";
+import { TrackLinks } from "./TrackLinks";
+import { UpdateBanner } from "./UpdateBanner";
+import { Browse, resetBrowseView } from "./Browse";
+import {
+  PlaylistPicker,
+  openPlaylistPicker,
+  resetPlaylistPicker,
+  usePlaylistPicker,
+} from "./PlaylistPicker";
+import { consumeReset, noteUnmounted } from "../qam";
+import { artistsLabel } from "../format";
 import {
   panel,
   playerCoverWrap,
@@ -14,8 +25,32 @@ import {
 } from "../styles";
 
 export const Panel: FC = () => {
-  const { status, position, controls, backendDown, stalled, restart } =
+  // First hook on purpose: reset the navigation before any store subscriber
+  // (the picker, Browse) mounts, so the panel opens on its first page without
+  // a visible flash of the previous screen.
+  useState(() => {
+    if (consumeReset()) {
+      resetBrowseView();
+      resetPlaylistPicker();
+    }
+    return true;
+  });
+
+  // Steam unmounts this panel when the QAM closes, when another plugin tab is
+  // picked or when Back returns to the Decky list: remember it so the next
+  // mount starts fresh. A keyboard prompt is excluded (see qam.ts).
+  useEffect(() => () => noteUnmounted(), []);
+
+  const { status, position, controls, backendDown, stalled, restart, refresh } =
     useSpotify();
+  const picker = usePlaylistPicker();
+  useLang();
+
+  // The plugin can load before Spicetify has injected Locale; retry when the
+  // panel mounts. Once resolved, this is a no-op.
+  useEffect(() => {
+    refreshLocale();
+  }, []);
 
   if (!status.connected) {
     return (
@@ -24,29 +59,29 @@ export const Panel: FC = () => {
           {backendDown ? (
             <>
               <div style={{ fontSize: "13px" }}>
-                SpotiDeck backend not responding
+                {t("backendDownTitle")}
               </div>
               <div style={{ fontSize: "11px", color: COLORS.textMuted }}>
-                Check the Decky logs (plugin_loader), then retry.
+                {t("backendDownBody")}
               </div>
               <DialogButton
                 style={{ marginTop: "8px" }}
-                onClick={() => restart()}
+                onClick={() => refresh()}
               >
-                Retry
+                {t("retry")}
               </DialogButton>
             </>
           ) : stalled ? (
             <>
-              <div style={{ fontSize: "13px" }}>Spotify did not start</div>
+              <div style={{ fontSize: "13px" }}>{t("spotifyNotStarted")}</div>
               <div style={{ fontSize: "11px", color: COLORS.textMuted }}>
-                Check that the Spotify Flatpak is installed, then retry.
+                {t("spotifyNotStartedBody")}
               </div>
               <DialogButton
                 style={{ marginTop: "8px" }}
                 onClick={() => restart()}
               >
-                Restart Spotify
+                {t("restartSpotify")}
               </DialogButton>
             </>
           ) : (
@@ -54,11 +89,11 @@ export const Panel: FC = () => {
               <SteamSpinner />
               <div style={{ fontSize: "13px" }}>
                 {status.connecting
-                  ? "Starting Spotify…"
-                  : "Connecting to Spotify…"}
+                  ? t("startingSpotify")
+                  : t("connectingSpotify")}
               </div>
               <div style={{ fontSize: "11px", color: COLORS.textMuted }}>
-                Spotify starts automatically in the background
+                {t("startsAutomatically")}
               </div>
             </>
           )}
@@ -67,17 +102,31 @@ export const Panel: FC = () => {
     );
   }
 
+  // The picker takes over the whole panel; the player and browsing stay
+  // mounted only when it is closed.
+  if (picker.open) {
+    return (
+      <div style={panel}>
+        <PlaylistPicker />
+      </div>
+    );
+  }
+
   // Mobile-like player: large centred cover, title/artist/album, seek bar with
-  // its times, then shuffle / previous / play-pause / next / like.
+  // its times, then shuffle / previous / play-pause / next / like / playlist.
+  // The artist line lists every credited artist, not just the main one.
+  const artistLine = artistsLabel(status.artists, status.artist);
+
   return (
     <div style={panel}>
+      <UpdateBanner />
       <div style={playerCoverWrap}>
         <AlbumArt artUrl={status.artUrl} title={status.title} />
       </div>
 
       <TrackInfo
         title={status.title}
-        artist={status.artist}
+        artist={artistLine}
         album={status.album}
         playing={status.playing}
       />
@@ -92,6 +141,7 @@ export const Panel: FC = () => {
       <Controls
         playing={status.playing}
         shuffle={status.shuffle}
+        canShuffle={status.canShuffle}
         liked={status.liked}
         canLike={status.canLike}
         disabled={!status.canControl}
@@ -100,6 +150,24 @@ export const Panel: FC = () => {
         onPrevious={controls.previous}
         onToggleShuffle={controls.toggleShuffle}
         onToggleLike={controls.toggleLike}
+        canOpenPlaylists={!!status.trackId}
+        onOpenPlaylists={() =>
+          openPlaylistPicker({
+            id: status.trackId,
+            title: status.title,
+            artist: artistLine,
+            album: status.album,
+            artUrl: status.artUrl,
+          })
+        }
+      />
+
+      {/* Album / Artist pages for the current track. */}
+      <TrackLinks
+        albumUri={status.albumUri}
+        artists={status.artists}
+        artUrl={status.artUrl}
+        artistImg={status.artistImg}
       />
 
       {/* Compact volume: no outer padding and a tighter label row. */}
@@ -115,7 +183,7 @@ export const Panel: FC = () => {
       <SliderField
         className="spotideck-volume"
         bottomSeparator="none"
-        label="Volume"
+        label={t("volume")}
         value={Math.round(status.volume * 100)}
         min={0}
         max={100}

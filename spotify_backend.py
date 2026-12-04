@@ -489,7 +489,9 @@ _TOGGLE_LIKE_JS = (
 
 _cdp_lock = threading.Lock()
 _cdp_ws: Tuple[float, str] = (0.0, "")
-_liked_cache = {"liked": None, "can": False, "next": 0.0, "force": 0.0}
+_liked_cache = {
+    "track": "", "liked": None, "can": False, "next": 0.0, "force": 0.0
+}
 _liked_lock = threading.Lock()
 _liked_refreshing = False
 # Like state learned while prefetching the queue: a skip then shows the heart
@@ -674,6 +676,18 @@ def _cdp_eval(expr: str, timeout: float = 2.5):
     return (result.get("result") or {}).get("value")
 
 
+def _sync_liked_track(key: str) -> None:
+    """Forget the cached heart when the track really changed.
+
+    A metadata signal also fires on seeks and on a like toggle; those keep the
+    same track id, so the heart stays on screen instead of blinking off.
+    """
+    if key and _liked_cache.get("track") != key:
+        _liked_cache.update(
+            track=key, liked=None, can=False, next=0.0, force=0.0
+        )
+
+
 def get_liked(expected: str = "") -> Tuple[Optional[bool], bool]:
     """(liked, canLike) for the current track, cached ~1.5 s.
 
@@ -684,6 +698,7 @@ def get_liked(expected: str = "") -> Tuple[Optional[bool], bool]:
     before the flag was added); the UI then hides the heart instead of lying.
     """
     now = time.time()
+    _sync_liked_track(track_key(expected))
     if now < _liked_cache["force"] or now < _liked_cache["next"]:
         return _liked_cache["liked"], _liked_cache["can"]
     if not _ID_RE.fullmatch(expected):
@@ -735,9 +750,11 @@ def get_liked_fast(expected: str = "") -> Tuple[Optional[bool], bool, bool]:
     The heart can be ~400 ms late (a CDP round-trip); the track itself is not.
     """
     now = time.time()
+    key = track_key(expected)
+    _sync_liked_track(key)
     if now < _liked_cache["force"] or now < _liked_cache["next"]:
         return _liked_cache["liked"], _liked_cache["can"], False
-    known = _known_liked(expected) if expected else None
+    known = _known_liked(key) if key else None
     if known is not None:
         _liked_cache.update(liked=known, can=True, next=now + 1.5)
         return known, True, False
@@ -757,8 +774,8 @@ def toggle_like() -> Optional[bool]:
             _liked_cache.update(liked=None, can=False, next=now + 8.0)
             return None
         # Keep the optimistic value while Spotify's local metadata catches up.
-        _liked_cache.update(liked=value, can=True, force=now + 2.5,
-                            next=now + 2.5)
+        _liked_cache.update(track=expected, liked=value, can=True,
+                            force=now + 2.5, next=now + 2.5)
         _remember_liked(expected, value)
         return value
 
@@ -784,15 +801,309 @@ _SIGNAL_RULE = (
 )
 
 
-def invalidate_liked() -> None:
-    """Forget the previous track's heart: the new one is read in the background."""
-    _liked_cache.update(liked=None, can=False, next=0.0)
+def invalidate_liked(expected: str = "") -> None:
+    """Re-read the heart in the background without making it blink off.
+
+    A metadata signal fires on seeks, volume changes and like toggles too, not
+    only on track changes. When the track id is unchanged the cached value is
+    kept while the fresh CDP read lands; only a real track change clears it.
+    """
+    key = track_key(expected)
+    if key and key != _liked_cache.get("track"):
+        _liked_cache.update(
+            track=key, liked=None, can=False, next=0.0, force=0.0
+        )
+        return
+    if key:
+        _liked_cache["next"] = 0.0
+    else:
+        _liked_cache.update(liked=None, can=False, next=0.0)
 
 
 def track_key(value: Any) -> str:
     """Last id of a track URI (`spotify:track:<id>`) or MPRIS object path."""
     text = str(value or "")
     return text.rsplit(":", 1)[-1].rsplit("/", 1)[-1]
+
+
+# --------------------------------------------------------------------------- #
+# Per-track context cache (album + artists + avatar)
+#
+# MPRIS only exposes display strings. The QAM's "Album" / "Artist" shortcuts
+# need the real URIs, so they come from Spicetify. Upcoming tracks are filled
+# from Spotify's queue metadata (no CDP round-trip), played tracks stay in the
+# cache: a skip therefore finds the artists/album instantly, and the toast no
+# longer has to wait for them.
+# --------------------------------------------------------------------------- #
+_CTX_TTL = 600.0
+_CTX_MAX = 20
+_ctx_by_track: Dict[str, Dict[str, Any]] = {}
+_ctx_lock = threading.Lock()
+_ctx_refreshing = ""
+_ctx_ready_cb = None
+# MPRIS never reports Shuffle back (Spotify leaves the property false even
+# after setShuffle). Keep the value Spicetify reports / we set instead.
+_shuffle_lock = threading.Lock()
+_shuffle_value: Optional[bool] = None
+_shuffle_can: Optional[bool] = None
+
+
+def _remember_shuffle(value: Any, can: Any = None) -> None:
+    global _shuffle_value, _shuffle_can
+    with _shuffle_lock:
+        if isinstance(value, bool):
+            _shuffle_value = value
+        if isinstance(can, bool):
+            _shuffle_can = can
+
+
+def get_shuffle_cached() -> Optional[bool]:
+    with _shuffle_lock:
+        return _shuffle_value
+
+
+def get_shuffle_can_cached() -> Optional[bool]:
+    with _shuffle_lock:
+        return _shuffle_can
+
+
+def _trim_contexts_locked() -> None:
+    now = time.time()
+    for key in [
+        k for k, v in _ctx_by_track.items()
+        if now - v.get("at", 0.0) > _CTX_TTL
+    ]:
+        _ctx_by_track.pop(key, None)
+    if len(_ctx_by_track) <= _CTX_MAX:
+        return
+    oldest = sorted(
+        _ctx_by_track,
+        key=lambda k: _ctx_by_track[k].get("at", 0.0),
+    )[: len(_ctx_by_track) - _CTX_MAX]
+    for key in oldest:
+        _ctx_by_track.pop(key, None)
+
+
+def _remember_context(
+    key: str,
+    album: str,
+    artists: List[Dict[str, str]],
+    artist_img: Optional[str] = None,
+) -> None:
+    """Cache one track's album/artists (and optionally its avatar)."""
+    if not key:
+        return
+    with _ctx_lock:
+        old = _ctx_by_track.get(key) or {}
+        _ctx_by_track[key] = {
+            "album": album,
+            "artists": artists,
+            # Upcoming tracks keep the avatar if it was already fetched.
+            "artistImg": old.get("artistImg", "")
+            if artist_img is None else artist_img,
+            "at": time.time(),
+        }
+        _trim_contexts_locked()
+
+
+def set_context_ready_callback(cb) -> None:
+    """Called (from the context thread) once artists/avatar land in the cache.
+
+    The plugin uses it to wake the status poll immediately, so the toast and
+    the QAM get the full artist list without waiting for the next tick.
+    """
+    global _ctx_ready_cb
+    _ctx_ready_cb = cb
+
+
+def _notify_context_ready() -> None:
+    cb = _ctx_ready_cb
+    if cb is not None:
+        try:
+            cb()
+        except Exception:
+            pass
+
+
+# Fast part: track, album, every credited artist, the shuffle state and the
+# surrounding queue. No network/GraphQL here: the toast can list all artists as
+# soon as the track changes, and the next/previous tracks are cached before
+# they play (so a skip never waits for a CDP round-trip).
+_CTX_JS = """(async()=>{try{
+  const S=window.Spicetify;
+  const d=S&&S.Player&&S.Player.data;
+  const it=d&&d.item;
+  if(!it)return null;
+  const artistsOf=(meta)=>{
+    const out=[];
+    for(let i=0;i<8;i++){
+      const sfx=i?(':'+i):'';
+      const name=meta['artist_name'+sfx];
+      const uri=meta['artist_uri'+sfx];
+      if(!name||!uri)break;
+      out.push({name:String(name),uri:String(uri)});
+    }
+    return out;
+  };
+  const fromItem=(item)=>{
+    const meta=(item&&item.metadata)||{};
+    let artists=(Array.isArray(item&&item.artists)?item.artists:[])
+      .map(a=>({name:String(a.name||''),uri:String(a.uri||'')}))
+      .filter(a=>a.uri);
+    if(!artists.length)artists=artistsOf(meta);
+    return {track:String((item&&item.uri)||''),
+      album:String((item&&item.album&&item.album.uri)||meta.album_uri||''),
+      artists:artists};
+  };
+  const cur=fromItem(it);
+  const queue=(list)=>((Array.isArray(list)?list:[]).slice(0,6)
+    .map(x=>x&&x.contextTrack).filter(Boolean).map(fromItem)
+    .filter(x=>x.track));
+  const res=(S.Player.data&&S.Player.data.restrictions)||{};
+  return {track:cur.track,album:cur.album,artists:cur.artists,
+    shuffle:!!(S.Player.getShuffle&&S.Player.getShuffle()),
+    canShuffle:res.canToggleShuffle!==false,
+    next:queue(S.Queue&&S.Queue.nextTracks),
+    prev:queue(S.Queue&&S.Queue.prevTracks)};
+}catch(e){return null}})()"""
+
+# Slow part: the primary artist's avatar for the "Artist" shortcut. Fetched
+# after the artists so nothing ever waits on GraphQL to know who is credited.
+_AVATAR_JS = """(async()=>{try{
+  const S=window.Spicetify;
+  const G=S&&S.GraphQL,P=S&&S.Platform;
+  const R=G?((typeof G.Request==='function')?G.Request
+    :(typeof P.GraphQLLoader==='function')?P.GraphQLLoader
+    :(G.Handler&&G.Context)?G.Handler(G.Context):null):null;
+  if(!R)return '';
+  const fix=(u)=>typeof u==='string'&&u.indexOf('spotify:image:')===0
+    ?'https://i.scdn.co/image/'+u.slice(14):(u||'');
+  const cov=(v)=>{
+    if(!v)return '';
+    if(typeof v==='string')return fix(v);
+    if(v.items)return cov(v.items);
+    if(!Array.isArray(v))return '';
+    const sized=v.filter(x=>x&&x.url&&x.height);
+    if(sized.length)return fix(sized.sort((x,y)=>y.height-x.height)[0].url);
+    return (v[0]&&v[0].url)?fix(v[0].url):'';
+  };
+  const LOC=(S.Locale&&S.Locale.getLocale)?S.Locale.getLocale():'en';
+  const r=await R(G.Definitions.queryArtistOverview,
+    {uri:%s,locale:LOC,includePrerelease:true});
+  const au=(r&&r.data&&r.data.artistUnion)||{};
+  return cov(au.visuals&&au.visuals.avatarImage
+    &&au.visuals.avatarImage.sources)||cov(au.images)||'';
+}catch(e){return ''}})()"""
+
+
+def _clean_artists(value: Any) -> List[Dict[str, str]]:
+    out: List[Dict[str, str]] = []
+    for artist in value or []:
+        if not isinstance(artist, dict):
+            continue
+        uri = str(artist.get("uri") or "")
+        if uri:
+            out.append(
+                {"name": str(artist.get("name") or ""), "uri": uri}
+            )
+    return out
+
+
+def _refresh_context_async(key: str) -> None:
+    global _ctx_refreshing
+    with _ctx_lock:
+        if _ctx_refreshing == key:
+            return
+        _ctx_refreshing = key
+
+    def work() -> None:
+        global _ctx_refreshing
+        try:
+            with _cdp_lock:
+                value = _cdp_eval(_CTX_JS, timeout=6.0)
+            if not (isinstance(value, dict)
+                    and track_key(value.get("track", "")) == key):
+                return
+            artists = _clean_artists(value.get("artists"))
+            _remember_context(
+                key, str(value.get("album") or ""), artists
+            )
+            _remember_shuffle(value.get("shuffle"), value.get("canShuffle"))
+            # Cache the queue around the current track: the next/previous
+            # tracks then have their artists and album ready before they
+            # play, so a skip is instant (no CDP wait for the toast).
+            for group in ("next", "prev"):
+                for item in value.get(group) or []:
+                    if not isinstance(item, dict):
+                        continue
+                    other = track_key(item.get("track", ""))
+                    if other and other != key:
+                        _remember_context(
+                            other,
+                            str(item.get("album") or ""),
+                            _clean_artists(item.get("artists")),
+                        )
+            # Artists are in: wake the poll so the toast/QAM can show them
+            # right away, before the avatar lookup even starts.
+            _notify_context_ready()
+            with _ctx_lock:
+                cached = _ctx_by_track.get(key) or {}
+                need_avatar = not cached.get("artistImg")
+                still_current = _ctx_refreshing == key
+            first = artists[0] if artists else None
+            if first and need_avatar and still_current:
+                with _cdp_lock:
+                    img = _cdp_eval(
+                        _AVATAR_JS % json.dumps(first["uri"]), timeout=4.0
+                    )
+                if isinstance(img, str) and img:
+                    updated = False
+                    with _ctx_lock:
+                        entry = _ctx_by_track.get(key)
+                        if entry is not None:
+                            entry["artistImg"] = img
+                            updated = True
+                    if updated:
+                        _notify_context_ready()
+        except Exception:
+            pass
+        finally:
+            with _ctx_lock:
+                if _ctx_refreshing == key:
+                    _ctx_refreshing = ""
+
+    threading.Thread(target=work, name="spotideck-ctx", daemon=True).start()
+
+
+def refresh_context(expected: str = "") -> None:
+    """Refresh the context (and queue prefetch) after a track change."""
+    key = track_key(expected)
+    if key:
+        _refresh_context_async(key)
+
+
+def get_track_context(expected: str = "") -> Dict[str, Any]:
+    """(album URI, artists[{name,uri}], avatar) for the current track.
+
+    Never blocks. Prefetched queue entries return instantly; a cache miss
+    triggers the CDP read in the background and lands on a later push.
+    """
+    key = track_key(expected)
+    if not key:
+        return {"album": "", "artists": [], "artistImg": ""}
+    now = time.time()
+    with _ctx_lock:
+        entry = _ctx_by_track.get(key)
+        if entry is not None:
+            entry["at"] = now
+            album = str(entry.get("album") or "")
+            artists = list(entry.get("artists") or [])
+            artist_img = str(entry.get("artistImg") or "")
+        else:
+            album, artists, artist_img = "", [], ""
+    if entry is None:
+        _refresh_context_async(key)
+    return {"album": album, "artists": artists, "artistImg": artist_img}
 
 
 def watch_player_signals(on_change, stop: threading.Event) -> None:
@@ -927,6 +1238,77 @@ def get_upcoming(limit: int = 4) -> List[Dict[str, Any]]:
 # makes (the Web API answers 429 with the client's token).
 # --------------------------------------------------------------------------- #
 _ID_RE = re.compile(r"^[A-Za-z0-9]{1,64}$")
+_PLAYLIST_URI_RE = re.compile(r"^spotify:playlist:[A-Za-z0-9]{1,64}$")
+
+# --------------------------------------------------------------------------- #
+# UI language
+#
+# The QAM follows the language of the running Spotify Flatpak. Spicetify
+# exposes it as a short code ("en", "fr", "fr-FR"); only English and French
+# are translated, every other locale falls back to English.
+# --------------------------------------------------------------------------- #
+_LOCALE_CACHE: Dict[str, Any] = {
+    "at": 0.0, "raw": "en", "lang": "en", "tag": "en-US", "known": False,
+}
+
+_LABELS: Dict[str, Dict[str, str]] = {
+    "en": {
+        "artist": "Artist",
+        "album": "Album",
+        "playlist": "Playlist",
+        "single": "Single",
+        "ep": "EP",
+        "compilation": "Compilation",
+        "followers": "{n} followers",
+        "liked": "Liked songs",
+        "myMusic": "My music",
+        "tracks": "{n} tracks",
+    },
+    "fr": {
+        "artist": "Artiste",
+        "album": "Album",
+        "playlist": "Playlist",
+        "single": "Single",
+        "ep": "EP",
+        "compilation": "Compilation",
+        "followers": "{n} abonnés",
+        "liked": "Titres likés",
+        "myMusic": "Ma musique",
+        "tracks": "{n} titres",
+    },
+}
+
+
+def _spotify_locale() -> Dict[str, Any]:
+    """Language of the Spotify page, cached (short TTL when CDP is not ready)."""
+    now = time.time()
+    if now < float(_LOCALE_CACHE["at"] or 0):
+        return _LOCALE_CACHE
+    value = _cdp_eval(
+        "(()=>{try{const L=window.Spicetify&&Spicetify.Locale;"
+        "const v=(L&&typeof L.getLocale==='function')?L.getLocale():'';"
+        "return String(v||navigator.language||'en');}"
+        "catch(e){return 'en';}})()",
+        timeout=3.0,
+    )
+    known = isinstance(value, str) and bool(value)
+    raw = value if known else "en"
+    lang = "fr" if raw.lower().startswith("fr") else "en"
+    tag = "fr-FR" if lang == "fr" else "en-US"
+    # If Spicetify was not injected yet, retry soon instead of caching the
+    # English fallback for the whole session.
+    ttl = 30.0 if known else 5.0
+    _LOCALE_CACHE.update(
+        at=now + ttl, raw=raw, lang=lang, tag=tag, known=known
+    )
+    return _LOCALE_CACHE
+
+
+def get_locale() -> dict:
+    """Language of the running Spotify Flatpak (for the frontend i18n)."""
+    loc = _spotify_locale()
+    return {"locale": loc["raw"], "known": bool(loc.get("known"))}
+
 
 # Helpers injected in every browse expression. The Spotify client exposes its
 # own GraphQL layer (Spicetify.GraphQL) and platform APIs, which is what the
@@ -947,6 +1329,7 @@ _BROWSE_PRELUDE = (
     "const s=a.slice().sort((x,y)=>((y&&y.height)||0)-((x&&x.height)||0))"
     ".find(x=>x&&x.url);return s?fix(s.url):'';};"
     "const cov=(v)=>{if(!v)return '';"
+    "if(typeof v==='string')return fix(v);"
     "if(v.items)return cov(v.items);"
     "if(!Array.isArray(v))return '';"
     "const w=v.find(x=>x&&x.sources&&x.sources.length);"
@@ -958,6 +1341,7 @@ _BROWSE_PRELUDE = (
     "return (v[0]&&v[0].url)?fix(v[0].url):'';};"
     "const names=(a)=>((a&&(a.items||a))||[]).map(x=>"
     "x&&(x.name||(x.profile&&x.profile.name))||'').filter(Boolean).join(', ');"
+    "const fmt=(s,n)=>String(s||'').split('{n}').join(String(n));"
     "const TR=(t,fb)=>({uri:t.uri||'',name:t.name||'',"
     "sub:names(t.artists)||(t.album&&t.album.artist?t.album.artist.name:'')||'',"
     "img:cov(t.albumOfTrack&&t.albumOfTrack.coverArt&&t.albumOfTrack.coverArt.sources)"
@@ -965,43 +1349,61 @@ _BROWSE_PRELUDE = (
     "durationMs:Number((t.duration&&(t.duration.totalMilliseconds"
     "||t.duration.milliseconds))||0)});"
     "const AR=(a)=>({uri:a.uri||'',name:(a.profile&&a.profile.name)||a.name||'',"
-    "sub:'Artiste',img:cov(a.visuals&&a.visuals.avatarImage&&a.visuals.avatarImage.sources)"
+    "sub:L.artist,img:cov(a.visuals&&a.visuals.avatarImage&&a.visuals.avatarImage.sources)"
     "||cov(a.images),kind:'artist'});"
     "const year=(d)=>{if(!d)return '';if(d.year)return String(d.year);"
     "return String(d.isoString||'').slice(0,4);};"
     "const AL=(b,ar)=>({uri:b.uri||'',name:b.name||'',"
-    "sub:(names(b.artists)||ar||'Album')+(year(b.date)?' · '+year(b.date):''),"
+    "sub:(names(b.artists)||ar||L.album)+(year(b.date)?' · '+year(b.date):''),"
     "img:cov(b.coverArt&&b.coverArt.sources)||cov(b.images),kind:'album'});"
     "const PL=(p)=>{const ow=(p.ownerV2&&p.ownerV2.data&&p.ownerV2.data.name)"
     "||(p.owner&&p.owner.displayName)||'';"
     "return {uri:p.uri||'',name:p.name||'',"
-    "sub:'Playlist'+(ow?' · '+ow:''),img:cov(p.images),kind:'playlist'};};"
-    # Total durations ("42 min" / "1 h 12"). Albums have no total in GraphQL,
-    # so they are summed from their track list; playlists expose it directly.
-    "const durTxt=(ms)=>{if(!ms||ms<60000)return '';"
-    "const m=Math.round(ms/60000);if(m<60)return m+' min';"
-    "const h=Math.floor(m/60),r=m%60;return h+' h'+(r?' '+r:'');};"
-    "const albumDur=(u)=>R(G.Definitions.getAlbum,"
-    "{uri:u,locale:'fr',offset:0,limit:100})"
+    "sub:L.playlist+(ow?' · '+ow:''),img:cov(p.images),kind:'playlist',"
+    "canAdd:p.canAdd!==false};};"
+    # Total durations as m:ss / h:mm:ss. Albums have no total in GraphQL, so
+    # they are summed from their track list; playlists expose it directly.
+    "const durTxt=(ms)=>{if(!ms||ms<0)return '';"
+    "const t=Math.floor(ms/1000),h=Math.floor(t/3600),"
+    "m=Math.floor((t%3600)/60),s=t%60;"
+    "const p=(n)=>String(n).padStart(2,'0');"
+    "return h>0?h+':'+p(m)+':'+p(s):m+':'+p(s);};"
+    "const albumTracks=(u)=>R(G.Definitions.getAlbum,"
+    "{uri:u,locale:LOC,offset:0,limit:100})"
     ".then(r=>{const al=r&&r.data&&r.data.albumUnion;"
-    "const its=(al&&al.tracksV2&&al.tracksV2.items)||[];let ms=0;"
-    "for(const it of its){const d=it&&it.track&&it.track.duration;"
-    "ms+=Number((d&&(d.totalMilliseconds||d.milliseconds))||0);}"
-    "return ms;}).catch(()=>0);"
+    "const its=(al&&al.tracksV2&&al.tracksV2.items)||[];"
+    "const byUri={};let ms=0;"
+    "for(const it of its){const tr=it&&it.track;if(!tr)continue;"
+    "const d=tr.duration;"
+    "const v=Number((d&&(d.totalMilliseconds||d.milliseconds))||0);"
+    "if(tr.uri&&v)byUri[tr.uri]=v;ms+=v;}"
+    "return {total:ms,byUri:byUri};})"
+    ".catch(()=>({total:0,byUri:{}}));"
+    "const albumDur=(u)=>albumTracks(u).then(d=>d.total);"
     "const plDur=(u)=>P.PlaylistAPI.getMetadata(u)"
     ".then(md=>Number((md&&md.duration&&md.duration.milliseconds)||0))"
     ".catch(()=>0);"
 )
 
 
-def _browse(body: str, timeout: float = 20.0) -> dict:
-    expr = ("(async()=>{try{" + _BROWSE_PRELUDE + body
-            + "}catch(e){return {error:String((e&&e.message)||e)}}})()")
+def _browse(body: str, timeout: float = 20.0, retries: int = 2) -> dict:
+    loc = _spotify_locale()
+    labels = dict(_LABELS.get(loc["lang"], _LABELS["en"]))
+    labels["tag"] = loc["tag"]
+    expr = (
+        "(async()=>{try{" + _BROWSE_PRELUDE
+        + "const L=" + json.dumps(labels) + ";"
+        + "const LOC=" + json.dumps(loc["lang"]) + ";"
+        + body
+        + "}catch(e){return {error:String((e&&e.message)||e)}}})()"
+    )
     value = _cdp_eval(expr, timeout=timeout)
     # The Spotify page can be momentarily busy (startup, track change,
     # Spicetify still injecting); a couple of retries avoid showing
-    # "Spotify ne répond pas" for a blip.
-    for _ in range(2):
+    # "Spotify ne répond pas" for a blip. Writes pass retries=0: a timed-out
+    # add/create may already have been applied server-side, and retrying would
+    # duplicate it.
+    for _ in range(max(0, retries)):
         transient = not isinstance(value, dict) or value.get("error") in (
             "cdp", "no-spicetify", "G.Request is not a function"
         )
@@ -1060,10 +1462,31 @@ def search(query: str) -> dict:
         "else if(d.__typename==='Playlist'){k='playlists';v=PL(d);}"
         "if(!k||!v.uri)continue;"
         "if(seen[k][v.uri])continue;seen[k][v.uri]=1;out[k].push(v);}"
+        "const albumMaps={};"
         "await Promise.all(out.albums.map(async a=>{"
-        "a.durationMs=await albumDur(a.uri);}));"
+        "const d=await albumTracks(a.uri);a.durationMs=d.total;"
+        "albumMaps[a.uri]=d.byUri;}));"
         "await Promise.all(out.playlists.map(async p=>{"
         "p.durationMs=await plDur(p.uri);}));"
+        # Search tracks carry no duration in searchModalResults, but their
+        # album does. Match tracks to album results by cover art (the album
+        # object there has no URI), then reuse the maps already fetched.
+        "const byCover={};"
+        "for(const a of out.albums){if(a.img)byCover[a.img]=a.uri;}"
+        "const durs={};"
+        "for(const u of Object.values(byCover)){"
+        "const m=albumMaps[u];if(m)for(const k in m)durs[k]=m[k];}"
+        "for(const t of out.tracks){"
+        "if(!t.durationMs&&durs[t.uri])t.durationMs=durs[t.uri];}"
+        # Last resort for tracks whose album is not in the album results:
+        # getTrack returns the exact duration for a single track URI.
+        "const left=out.tracks.filter(t=>!t.durationMs&&t.uri);"
+        "await Promise.all(left.map(async t=>{"
+        "try{const r=await R(G.Definitions.getTrack,{uri:t.uri,locale:LOC});"
+        "const u=r&&r.data&&r.data.trackUnion;"
+        "const d=u&&u.duration;"
+        "const ms=Number((d&&(d.totalMilliseconds||d.milliseconds))||0);"
+        "if(ms)t.durationMs=ms;}catch(e){}}));"
         "return out;"
     )
     # An empty answer right after a launch, a crash or a reconnect is
@@ -1092,7 +1515,7 @@ def artist(artist_id: str) -> dict:
         "const uri='spotify:artist:%s';" % i
         + "const [ov,dis]=await Promise.all(["
         "R(G.Definitions.queryArtistOverview,"
-        "{uri:uri,locale:'fr',includePrerelease:true}).catch(()=>null),"
+        "{uri:uri,locale:LOC,includePrerelease:true}).catch(()=>null),"
         "R(G.Definitions.queryArtistDiscographyAll,"
         "{uri:uri,offset:0,limit:100}).catch(()=>null)]);"
         "const a=(ov&&ov.data&&ov.data.artistUnion)||{};"
@@ -1111,7 +1534,8 @@ def artist(artist_id: str) -> dict:
         "if(!k||seen[k])continue;seen[k]=1;"
         "const ty=String(r.type||'').toUpperCase();"
         "albums.push({uri:r.uri,name:r.name||'',"
-        "sub:(ty==='SINGLE'?'Single':ty==='EP'?'EP':ty==='COMPILATION'?'Compilation':'Album')"
+        "sub:(ty==='SINGLE'?L.single:ty==='EP'?L.ep:"
+        "ty==='COMPILATION'?L.compilation:L.album)"
         "+(year(r.date)?' · '+year(r.date):''),"
         "img:cov(r.coverArt&&r.coverArt.sources),kind:'album'});}"
         "await Promise.all(albums.map(async a=>{a.durationMs=await albumDur(a.uri);}));"
@@ -1121,7 +1545,8 @@ def artist(artist_id: str) -> dict:
         "return {name:(a.profile&&a.profile.name)||'',"
         "img:cov(a.visuals&&a.visuals.avatarImage&&a.visuals.avatarImage.sources),"
         "sub:(a.stats&&a.stats.followers"
-        "?Number(a.stats.followers).toLocaleString('fr-FR')+' abonnés':'Artiste'),"
+        "?fmt(L.followers,Number(a.stats.followers).toLocaleString(L.tag))"
+        ":L.artist),"
         "top:top,albums:albums};"
     )
 
@@ -1133,7 +1558,7 @@ def album(album_id: str) -> dict:
         return {"error": "bad-id"}
     return _browse(
         "const r=await R(G.Definitions.getAlbum,"
-        "{uri:'spotify:album:%s',locale:'fr',offset:0,limit:50});" % i
+        "{uri:'spotify:album:%s',locale:LOC,offset:0,limit:50});" % i
         + "const al=(r&&r.data&&r.data.albumUnion)||{};"
         "const tracks=((al.tracksV2&&al.tracksV2.items)||[])"
         ".map(x=>x&&x.track).filter(Boolean)"
@@ -1141,7 +1566,7 @@ def album(album_id: str) -> dict:
         "const total=tracks.reduce((s,t)=>s+(t.durationMs||0),0);"
         "return {name:al.name||'',"
         "img:cov(al.coverArt&&al.coverArt.sources),"
-        "sub:(names(al.artists)||'Album')+(year(al.date)?' · '+year(al.date):'')"
+        "sub:(names(al.artists)||L.album)+(year(al.date)?' · '+year(al.date):'')"
         "+(durTxt(total)?' · '+durTxt(total):''),"
         "tracks:tracks};"
     )
@@ -1161,8 +1586,8 @@ def playlist(playlist_id: str) -> dict:
         "const total=(md.duration&&md.duration.milliseconds)"
         "||tracks.reduce((s,t)=>s+(t.durationMs||0),0);"
         "return {name:md.name||'',img:cov(md.images),"
-        "sub:'Playlist'+((md.owner&&md.owner.displayName)?' · '+md.owner.displayName:'')"
-        "+(md.totalLength?' · '+md.totalLength+' titres':'')"
+        "sub:L.playlist+((md.owner&&md.owner.displayName)?' · '+md.owner.displayName:'')"
+        "+(md.totalLength?' · '+fmt(L.tracks,md.totalLength):'')"
         "+(durTxt(total)?' · '+durTxt(total):''),"
         "tracks:tracks};"
     )
@@ -1184,8 +1609,8 @@ def library() -> dict:
         "await Promise.all(pls.map(async p=>{p.durationMs=await plDur(p.uri);}));"
         "const li=(liked&&liked.items&&liked.items[0])||null;"
         "return {playlists:pls,"
-        "liked:{uri:'spotify:collection:tracks',name:'Titres likés',"
-        "sub:(liked&&liked.totalLength?liked.totalLength+' titres':'Ma musique'),"
+        "liked:{uri:'spotify:collection:tracks',name:L.liked,"
+        "sub:(liked&&liked.totalLength?fmt(L.tracks,liked.totalLength):L.myMusic),"
         "img:(li&&li.album)?cov(li.album.images):'',kind:'liked'}};"
     )
 
@@ -1210,14 +1635,163 @@ def recent() -> dict:
         "if(!x||!x.uri||seen[x.uri])continue;seen[x.uri]=1;"
         "const kind=x.type==='artist'?'artist':x.type==='playlist'?'playlist':'album';"
         "out.push({uri:x.uri,name:x.name||'',"
-        "sub:kind==='artist'?'Artiste':(names(x.artists)"
-        "||(x.owner&&x.owner.displayName)||(kind==='playlist'?'Playlist':'Album')),"
+        "sub:kind==='artist'?L.artist:(names(x.artists)"
+        "||(x.owner&&x.owner.displayName)"
+        "||(kind==='playlist'?L.playlist:L.album)),"
         "img:cov(x.images),kind:kind});}"
         "await Promise.all(out.map(async o=>{"
         "o.durationMs=o.kind==='album'?await albumDur(o.uri):"
         "o.kind==='playlist'?await plDur(o.uri):0;}));"
         "return {tracks:out};"
     )
+
+
+# --------------------------------------------------------------------------- #
+# "Add to playlist" (QAM picker)
+#
+# The picker lists the user's rootlist playlists and marks which ones already
+# contain the current track. Membership is checked in the Spotify page (the
+# only place with the right session), in parallel, and cached for a few seconds
+# so reopening the picker on the same track is instant.
+# --------------------------------------------------------------------------- #
+_PICKER_CACHE: Dict[str, Any] = {"key": "", "at": 0.0, "data": None}
+
+
+def _track_uri(value: Any) -> str:
+    """Normalise an MPRIS track id / URI to `spotify:track:<id>`."""
+    text = str(value or "").strip()
+    if text.startswith("spotify:track:") or text.startswith("spotify:local:"):
+        return text
+    # Other Spotify entity types (episode, show, …) are not playlist tracks.
+    if text.startswith("spotify:"):
+        return ""
+    # MPRIS object paths look like /com/spotify/track/<id>.
+    if "/" in text and "/track/" not in text:
+        return ""
+    key = track_key(text)
+    return ("spotify:track:" + key) if _safe_id(key) else ""
+
+
+def _playlist_uri(value: Any) -> str:
+    text = str(value or "").strip()
+    return text if _PLAYLIST_URI_RE.match(text) else ""
+
+
+def _invalidate_picker_cache() -> None:
+    _PICKER_CACHE["key"] = ""
+    _PICKER_CACHE["at"] = 0.0
+    _PICKER_CACHE["data"] = None
+
+
+def playlist_picker(track: str) -> dict:
+    """User playlists, each flagged `contains` for the given track."""
+    uri = _track_uri(track)
+    if not uri:
+        return {"error": "bad-track"}
+
+    now = time.time()
+    cached = _PICKER_CACHE
+    if cached["key"] == uri and now - float(cached["at"] or 0) < 4.0:
+        data = cached["data"]
+        if isinstance(data, dict):
+            return data
+
+    body = (
+        "const track=%s;" % json.dumps(uri)
+        + "const root=await P.RootlistAPI.getContents().catch(()=>null);"
+        "if(!root)return {error:'rootlist'};"
+        "const pls=[];"
+        "const walk=(node)=>{if(!node)return;"
+        "for(const it of (node.items||[])){"
+        "if(!it)continue;"
+        "if(it.type==='folder'){walk(it);continue;}"
+        "if(it.type==='playlist'&&it.uri)pls.push(PL(it));}};"
+        "walk(root);"
+        "await Promise.all(pls.map(async p=>{"
+        "try{const d=await P.PlaylistAPI.getPlaylist(p.uri);"
+        "const items=(d&&d.contents&&d.contents.items)||[];"
+        "p.contains=items.some(x=>x&&x.uri===track);"
+        "}catch(e){p.contains=null;}"
+        "}));"
+        "return {playlists:pls};"
+    )
+    res = _browse(body, timeout=35.0)
+    if not res.get("error"):
+        _PICKER_CACHE.update({"key": uri, "at": time.time(), "data": res})
+    return res
+
+
+def playlist_add(track: str, playlist: str) -> dict:
+    """Append one track to one playlist."""
+    uri = _track_uri(track)
+    pl = _playlist_uri(playlist)
+    if not uri or not pl:
+        return {"error": "bad-id"}
+    res = _browse(
+        "const t=%s,u=%s;" % (json.dumps(uri), json.dumps(pl))
+        + "try{await P.PlaylistAPI.add(u,[t],{});return {ok:true};}"
+        "catch(e){return {error:String((e&&e.message)||e)};}",
+        timeout=25.0,
+        retries=0,
+    )
+    if res.get("ok"):
+        _invalidate_picker_cache()
+    return res
+
+
+def playlist_remove(track: str, playlist: str) -> dict:
+    """Remove every occurrence of a track from one playlist."""
+    uri = _track_uri(track)
+    pl = _playlist_uri(playlist)
+    if not uri or not pl:
+        return {"error": "bad-id"}
+    res = _browse(
+        "const t=%s,u=%s;" % (json.dumps(uri), json.dumps(pl))
+        + "const d=await P.PlaylistAPI.getPlaylist(u);"
+        "const items=((d&&d.contents&&d.contents.items)||[])"
+        ".filter(x=>x&&x.uri===t);"
+        "if(!items.length)return {ok:true,removed:0};"
+        "await P.PlaylistAPI.remove(u,items);"
+        "return {ok:true,removed:items.length};",
+        timeout=25.0,
+        retries=0,
+    )
+    if res.get("ok"):
+        _invalidate_picker_cache()
+    return res
+
+
+def playlist_create(name: str, track: str) -> dict:
+    """Create a playlist, then add the current track to it."""
+    clean = (name or "").strip()[:100]
+    if not clean:
+        return {"error": "bad-name"}
+    uri = _track_uri(track)
+    res = _browse(
+        "const n=%s,t=%s;" % (json.dumps(clean), json.dumps(uri))
+        # The options object is required: createPlaylist(name) destructures
+        # `before` from undefined and fails before sending the request.
+        + "const uri=await P.RootlistAPI.createPlaylist(n,{});"
+        "if(!uri)return {error:'create-failed'};"
+        "let added=false,addError=null;"
+        "if(t){try{await P.PlaylistAPI.add(uri,[t],{});added=true;}"
+        "catch(e){addError=String((e&&e.message)||e);}}"
+        "let md=await P.PlaylistAPI.getMetadata(uri).catch(()=>null);"
+        # Spotify builds the cover just after the first track is added; one
+        # short retry avoids returning an empty image for a brand-new playlist.
+        "if(!md||!((md.images&&md.images.length)||md.image)){"
+        "await new Promise(r=>setTimeout(r,800));"
+        "md=await P.PlaylistAPI.getMetadata(uri).catch(()=>md);}"
+        "return {playlist:{uri:uri,name:(md&&md.name)||n,"
+        "sub:L.playlist,img:cov(md&&md.images)||cov(md&&md.image),"
+        "kind:'playlist',contains:added,canAdd:true},added:added,"
+        "addError:addError?String(addError):null};",
+        timeout=35.0,
+        retries=0,
+    )
+    # The playlist list changed even if the track add failed.
+    _invalidate_picker_cache()
+    return res
 
 
 def play_uri(uri: str) -> bool:
@@ -1304,6 +1878,9 @@ def _empty_status(connected: bool = False, connecting: bool = False) -> Dict[str
         "title": "",
         "artist": "",
         "album": "",
+        "albumUri": "",
+        "artists": [],
+        "artistImg": "",
         "artUrl": "",
         "trackId": "",
         "duration": 0,
@@ -1312,6 +1889,7 @@ def _empty_status(connected: bool = False, connecting: bool = False) -> Dict[str
         "canSeek": False,
         "canControl": False,
         "shuffle": False,
+        "canShuffle": True,
         "loopStatus": "None",
         "rate": 1.0,
         "liked": None,
@@ -1352,6 +1930,13 @@ def get_status() -> Dict[str, Any]:
         position_ms = 0
 
     status = props.get("PlaybackStatus", "Stopped")
+    # Spotify's MPRIS leaves Shuffle at false even after setShuffle, so the
+    # value Spicetify reports (or the one we just set) wins when we have it.
+    shuffle = bool(props.get("Shuffle", False))
+    cached_shuffle = get_shuffle_cached()
+    if cached_shuffle is not None:
+        shuffle = cached_shuffle
+    cached_can = get_shuffle_can_cached()
     return {
         "connected": True,
         "connecting": False,
@@ -1366,7 +1951,8 @@ def get_status() -> Dict[str, Any]:
         "volume": float(props.get("Volume", 1.0) or 1.0),
         "canSeek": bool(props.get("CanSeek", False)),
         "canControl": bool(props.get("CanControl", True)),
-        "shuffle": bool(props.get("Shuffle", False)),
+        "shuffle": shuffle,
+        "canShuffle": True if cached_can is None else cached_can,
         "loopStatus": str(props.get("LoopStatus", "None")),
         "rate": float(props.get("Rate", 1.0) or 1.0),
         "liked": None,
@@ -1401,12 +1987,20 @@ def set_volume(volume: float) -> bool:
 # Spotify's MPRIS interface does not implement Seek/SetPosition, but the web
 # player (which we already drive through Spicetify for Liked Songs) does.
 _SEEK_JS = "(Spicetify.Player.seek(%d), true)"
-# setShuffle + return the target state: toggleShuffle()/getShuffle() in the
-# same expression reads the old value (the change is applied asynchronously).
-_TOGGLE_SHUFFLE_JS = (
-    "((cur) => { Spicetify.Player.setShuffle(!cur); return !cur; })"
-    "(Spicetify.Player.getShuffle())"
-)
+# setShuffle is async and can be refused by Spotify (a radio/autoplay context
+# answers "Command failed ... autoplay,endless_context,radio"). Await it, then
+# report the state Spicetify actually ended up in instead of the requested one.
+_TOGGLE_SHUFFLE_JS = """(async()=>{try{
+  const P=Spicetify.Player;
+  if(!P||!P.origin)return null;
+  const want=!P.getShuffle();
+  await P.origin.setShuffle(want);
+  for(let i=0;i<20;i++){
+    if(P.getShuffle()===want)return want;
+    await new Promise(r=>setTimeout(r,100));
+  }
+  return !!P.getShuffle();
+}catch(e){return null}})()"""
 
 
 def seek(position_ms: int) -> bool:
@@ -1424,8 +2018,11 @@ def seek(position_ms: int) -> bool:
 def toggle_shuffle() -> Optional[bool]:
     """Toggle shuffle; returns the new state (None if CDP is unavailable)."""
     with _cdp_lock:
-        value = _cdp_eval(_TOGGLE_SHUFFLE_JS, timeout=3.0)
-    return value if isinstance(value, bool) else None
+        value = _cdp_eval(_TOGGLE_SHUFFLE_JS, timeout=5.0)
+    if isinstance(value, bool):
+        _remember_shuffle(value)
+        return value
+    return None
 
 
 def quit_app() -> bool:
