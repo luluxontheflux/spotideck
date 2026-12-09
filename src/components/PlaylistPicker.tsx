@@ -34,10 +34,17 @@ import {
 
 export interface PickerTrack {
   id: string;
+  /** Album context: add/remove every one of its tracks at once. */
+  ids?: string[];
   title: string;
   artist: string;
   album: string;
   artUrl: string;
+}
+
+/** Comma-separated ids, the form the backend understands for multi-track. */
+function pickerIds(track: PickerTrack): string {
+  return (track.ids && track.ids.length ? track.ids : [track.id]).join(",");
 }
 
 type PickerState = {
@@ -123,7 +130,7 @@ function loadPlaylists(track: PickerTrack): void {
     busy: {},
   });
   api
-    .playlistPicker(track.id)
+    .playlistPicker(pickerIds(track))
     .then((res) => {
       if (seq !== pickerLoadSeq) {
         return;
@@ -220,8 +227,8 @@ function changeMembership(entry: PlaylistEntry, add: boolean): void {
   }));
 
   const request = add
-    ? api.playlistAdd(track.id, entry.uri)
-    : api.playlistRemove(track.id, entry.uri);
+    ? api.playlistAdd(pickerIds(track), entry.uri)
+    : api.playlistRemove(pickerIds(track), entry.uri);
 
   request
     .then((res) => {
@@ -277,7 +284,7 @@ function createPlaylist(name: string): void {
   }
   pickerSet({ creating: true, error: "", notice: t("creating") });
   api
-    .playlistCreate(name, track.id)
+    .playlistCreate(name, pickerIds(track))
     .then((res) => {
       if (!pickerState.open || pickerState.track?.id !== track.id) {
         return;

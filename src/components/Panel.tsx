@@ -2,6 +2,7 @@ import { FC, useEffect, useState } from "react";
 import { DialogButton, SliderField, SteamSpinner } from "@decky/ui";
 import { refreshLocale, t, useLang } from "../i18n";
 import { useSpotify } from "../hooks/useSpotify";
+import { useAudioMix } from "../hooks/useAudioMix";
 import { AlbumArt } from "./AlbumArt";
 import { TrackInfo } from "./TrackInfo";
 import { Progress } from "./Progress";
@@ -21,6 +22,7 @@ import {
   panel,
   playerCoverWrap,
   centeredNotice,
+  mixLegend,
   COLORS,
 } from "../styles";
 
@@ -44,7 +46,13 @@ export const Panel: FC = () => {
   const { status, position, controls, backendDown, stalled, restart, refresh } =
     useSpotify();
   const picker = usePlaylistPicker();
+  const audioMix = useAudioMix();
   useLang();
+
+  // Mirrors mix_levels() in spotify_backend.py: the slider only attenuates, so
+  // both sides sit at 100% when centred.
+  const mixGamePct = Math.min(100, (100 - audioMix.mix) * 2);
+  const mixSpotifyPct = Math.min(100, audioMix.mix * 2);
 
   // The plugin can load before Spicetify has injected Locale; retry when the
   // panel mounts. Once resolved, this is a no-op.
@@ -172,12 +180,20 @@ export const Panel: FC = () => {
 
       {/* Compact volume: no outer padding and a tighter label row. */}
       <style>{`
-        .spotideck-volume {
+        .spotideck-volume, .spotideck-balance {
           padding-top: 0 !important;
           padding-bottom: 0 !important;
         }
         .spotideck-volume > div > div:first-child {
           margin-bottom: 2px !important;
+        }
+        /* The part of the track the thumb has not reached is the Spotify
+           side: paint it Spotify green. The native blue fill stays on the
+           game side, untouched. Two selectors: the new Steam slider
+           (literal "SliderTrack" class) and the legacy one. */
+        .spotideck-balance-wrap .SliderTrack,
+        .spotideck-balance .DialogSlider_Slider {
+          background-color: #1db954 !important;
         }
       `}</style>
       <SliderField
@@ -192,6 +208,32 @@ export const Panel: FC = () => {
         valueSuffix="%"
         onChange={(v: number) => controls.setVolume(v / 100)}
       />
+
+      {/* Balance between Spotify and everything else (game, browser, …). */}
+      <div className="spotideck-balance-wrap">
+        <SliderField
+          className="spotideck-balance"
+          bottomSeparator="none"
+          label={t("mix")}
+          value={audioMix.mix}
+          min={0}
+          max={100}
+          step={5}
+          showValue
+          onChange={(v: number) => audioMix.setMix(v)}
+          {...({
+            // Steam's new settings slider puts renderValue on the right of the
+            // label, like the Volume percentage. Decky's typings predate it.
+            renderValue: () => `${mixGamePct}% / ${mixSpotifyPct}%`,
+            // Inline override for the unfilled, Spotify-side track.
+            trackStyleOverride: { backgroundColor: "#1db954" },
+          } as any)}
+        />
+      </div>
+      <div style={mixLegend}>
+        <span>{t("mixGame")}</span>
+        <span>{t("mixSpotify")}</span>
+      </div>
 
       <Browse />
     </div>

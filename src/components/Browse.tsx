@@ -9,12 +9,24 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DialogButton, Focusable } from "@decky/ui";
-import { FaArrowLeft, FaHistory, FaPlay, FaSearch } from "react-icons/fa";
+import {
+  FaArrowLeft,
+  FaEllipsisH,
+  FaHistory,
+  FaPlay,
+  FaSearch,
+} from "react-icons/fa";
 import { IoLibrary } from "react-icons/io5";
 import * as api from "../api";
 import { BrowseItem } from "../api";
 import { formatTime } from "../format";
 import { t, useLang } from "../i18n";
+import {
+  anchorOf,
+  openItemMenu,
+  openPageMenu,
+  setBrowseNavigator,
+} from "./ItemMenu";
 import { openSearchPrompt } from "./SearchPrompt";
 import {
   browseBack,
@@ -134,6 +146,9 @@ export function openBrowsePage(page: BrowsePage): void {
   browseUpdate({ page });
 }
 
+// "Go to artist" / "Go to album" from the context menu.
+setBrowseNavigator((page) => openBrowsePage(page));
+
 const Cover: FC<{ src: string; big?: boolean }> = ({ src, big }) => {
   const style = big ? browseCoverBig : browseCover;
   if (!src) {
@@ -152,20 +167,42 @@ const Cover: FC<{ src: string; big?: boolean }> = ({ src, big }) => {
   );
 };
 
-const Row: FC<{ item: BrowseItem; onSelect: (item: BrowseItem) => void }> = ({
-  item,
-  onSelect,
-}) => {
+const Row: FC<{
+  item: BrowseItem;
+  onSelect: (item: BrowseItem) => void;
+  context?: string;
+}> = ({ item, onSelect, context }) => {
   // Exact length on the right: track time, or album/playlist total.
   const dur =
     item.kind !== "artist" && item.durationMs
       ? formatTime(item.durationMs)
       : "";
+  const hasMenu = item.kind !== "liked";
+  const more = (anchor?: HTMLElement) => {
+    if (!hasMenu) {
+      return;
+    }
+    openItemMenu(
+      item.uri,
+      {
+        kind: item.kind,
+        id: item.uri.split(":").pop() || "",
+        title: item.name,
+        artist: item.kind === "track" ? item.sub : "",
+        album: item.kind === "track" ? item.sub : item.name,
+        artUrl: item.img,
+      },
+      context || "",
+      anchor
+    );
+  };
   return (
     <DialogButton
       className="spotideck-row"
       style={browseRow}
       onClick={() => onSelect(item)}
+      onSecondaryButton={(evt) => more(anchorOf(evt))}
+      onSecondaryActionDescription={hasMenu ? t("more") : undefined}
     >
       <Cover src={item.img} />
       <div style={browseRowText}>
@@ -185,7 +222,8 @@ const Section: FC<{
   title: string;
   items?: BrowseItem[];
   onSelect: (item: BrowseItem) => void;
-}> = ({ title, items, onSelect }) => {
+  context?: string;
+}> = ({ title, items, onSelect, context }) => {
   if (!items || items.length === 0) {
     return null;
   }
@@ -193,7 +231,12 @@ const Section: FC<{
     <div>
       <div style={browseSectionTitle}>{title}</div>
       {items.map((item, i) => (
-        <Row key={`${item.uri}-${i}`} item={item} onSelect={onSelect} />
+        <Row
+          key={`${item.uri}-${i}`}
+          item={item}
+          onSelect={onSelect}
+          context={context}
+        />
       ))}
     </div>
   );
@@ -201,10 +244,11 @@ const Section: FC<{
 
 // "Retour" and "Tout lire" share one row under the cover, so the page opens
 // on the artwork and both actions stay reachable without scrolling back up.
-const PageActions: FC<{ uri: string; onBack: () => void }> = ({
-  uri,
-  onBack,
-}) => (
+const PageActions: FC<{
+  uri: string;
+  onBack: () => void;
+  onMore?: (anchor?: HTMLElement) => void;
+}> = ({ uri, onBack, onMore }) => (
   <Focusable flow-children="row" style={browsePageActions}>
     <DialogButton className="spotideck-row" style={browseBack} onClick={onBack}>
       <FaArrowLeft size={12} />
@@ -222,6 +266,22 @@ const PageActions: FC<{ uri: string; onBack: () => void }> = ({
         {t("playAll")}
       </div>
     </DialogButton>
+    {onMore ? (
+      <DialogButton
+        className="spotideck-row"
+        style={browsePlayAll}
+        onClick={(evt) => onMore(anchorOf(evt))}
+        onSecondaryButton={(evt) => onMore(anchorOf(evt))}
+        onSecondaryActionDescription={t("more")}
+      >
+        <FaEllipsisH size={11} />
+        <div
+          style={{ ...browseRowTitle, fontSize: "11px", lineHeight: "14px" }}
+        >
+          {t("more")}
+        </div>
+      </DialogButton>
+    ) : null}
   </Focusable>
 );
 
@@ -767,7 +827,20 @@ export const Browse: FC = () => {
               sub={artistPage.sub}
             />
           ) : null}
-          <PageActions uri={`spotify:artist:${page.id}`} onBack={back} />
+          <PageActions
+            uri={`spotify:artist:${page.id}`}
+            onBack={back}
+            onMore={(anchor) =>
+              openPageMenu(
+                "artist",
+                page.id,
+                artistPage?.name || "",
+                artistPage?.sub || "",
+                artistPage?.img || "",
+                anchor
+              )
+            }
+          />
           {artistPage ? (
             <>
               <Section
@@ -801,12 +874,32 @@ export const Browse: FC = () => {
                 : `spotify:${page.kind}:${page.id}`
             }
             onBack={back}
+            onMore={
+              page.kind === "album"
+                ? (anchor) =>
+                    openPageMenu(
+                      "album",
+                      page.id,
+                      listPage?.name || "",
+                      listPage?.sub || "",
+                      listPage?.img || "",
+                      anchor
+                    )
+                : undefined
+            }
           />
           {listPage ? (
             <Section
               title={t("sectionTracks")}
               items={listPage.tracks}
               onSelect={openItem}
+              context={
+                page.kind === "album"
+                  ? `spotify:album:${page.id}`
+                  : page.kind === "playlist"
+                  ? `spotify:playlist:${page.id}`
+                  : undefined
+              }
             />
           ) : (
             <Note text={loadingText} />

@@ -540,3 +540,14 @@ export const pickerFooterPrimary: React.CSSProperties = {
   background: "#ffffff",
   color: "#000000",
 };
+
+// "Jeu … Spotify" legend under the balance slider.
+export const mixLegend: React.CSSProperties = {
+  display: "flex",
+  justifyContent: "space-between",
+  margin: "-4px 4px 2px",
+  fontSize: "10px",
+  lineHeight: "12px",
+  fontWeight: 500,
+  color: COLORS.textMuted,
+};

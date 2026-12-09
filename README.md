@@ -17,7 +17,9 @@ A Decky Loader plugin that integrates Spotify into the Steam Deck Gaming Mode Qu
 - **Real-time Updates**: Live track info, progress, and status via D-Bus PropertiesChanged signals
 - **Native UI**: SteamOS-styled compact interface with album art, track info, progress bar, and controls
 - **Album / Artist Shortcuts**: Two QAM-wide buttons under the transport controls open the current track's album or artist page (a native list menu picks the artist when there are several)
+- **Audio Balance**: A second slider mixes Spotify against everything else (game, browser, system). Voice chat (Discord/Vesktop) and notification sounds are never attenuated
 - **Like Button**: Like/unlike the current track (shown only when Spotify exposes it)
+- **Context Menus**: **Y** on any track, album, artist or playlist row (or **More…** on album/artist pages) opens Spotify's right-click actions as a native Steam menu, including sleep timer, credits and share
 - **Add to Playlist**: Check/uncheck one or more playlists (already-added state included) or create a new one from the QAM
 - **GitHub Updates**: Checks the latest GitHub release and shows an **Install** button above the cover; downloads and installs it in place, then reloads the plugin
 - **Spotify Language**: Follows the Spotify Flatpak language (English and French; other locales fall back to English)
@@ -75,8 +77,10 @@ cannot be reached.
 - **Previous/Next**: Skip tracks
 - **Progress Bar**: Click/drag to seek (keyboard: ←/→ for 5% steps)
 - **Volume**: Slider
+- **Balance**: Game ↔ Spotify slider (left favours the game, right favours Spotify; centred = untouched). Applies to PipeWire playback streams, excludes voice chat and UI sounds
 - **Shuffle**: Toggle shuffle mode (a dot under the icon means it's on)
 - **Like**: Like/unlike the current track — appears only when the state is available
+- **Y (row)**: Open that track / album / artist / playlist's context menu (also **More…** on album and artist pages)
 
 ## Architecture
 

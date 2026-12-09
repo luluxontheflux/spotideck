@@ -1239,6 +1239,9 @@ def get_upcoming(limit: int = 4) -> List[Dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 _ID_RE = re.compile(r"^[A-Za-z0-9]{1,64}$")
 _PLAYLIST_URI_RE = re.compile(r"^spotify:playlist:[A-Za-z0-9]{1,64}$")
+_CONTEXT_URI_RE = re.compile(
+    r"^spotify:(track|album|artist|playlist|collection):[A-Za-z0-9]+$"
+)
 
 # --------------------------------------------------------------------------- #
 # UI language
@@ -1677,6 +1680,16 @@ def _playlist_uri(value: Any) -> str:
     return text if _PLAYLIST_URI_RE.match(text) else ""
 
 
+def _track_uris(value: Any) -> List[str]:
+    """One track id, or several separated by commas (album "add to playlist")."""
+    out: List[str] = []
+    for part in str(value or "").split(","):
+        uri = _track_uri(part.strip())
+        if uri:
+            out.append(uri)
+    return out
+
+
 def _invalidate_picker_cache() -> None:
     _PICKER_CACHE["key"] = ""
     _PICKER_CACHE["at"] = 0.0
@@ -1684,10 +1697,11 @@ def _invalidate_picker_cache() -> None:
 
 
 def playlist_picker(track: str) -> dict:
-    """User playlists, each flagged `contains` for the given track."""
-    uri = _track_uri(track)
-    if not uri:
+    """User playlists, each flagged `contains` for the given track(s)."""
+    uris = _track_uris(track)
+    if not uris:
         return {"error": "bad-track"}
+    uri = ",".join(uris)
 
     now = time.time()
     cached = _PICKER_CACHE
@@ -1697,7 +1711,7 @@ def playlist_picker(track: str) -> dict:
             return data
 
     body = (
-        "const track=%s;" % json.dumps(uri)
+        "const tracks=%s;" % json.dumps(uris)
         + "const root=await P.RootlistAPI.getContents().catch(()=>null);"
         "if(!root)return {error:'rootlist'};"
         "const pls=[];"
@@ -1710,7 +1724,7 @@ def playlist_picker(track: str) -> dict:
         "await Promise.all(pls.map(async p=>{"
         "try{const d=await P.PlaylistAPI.getPlaylist(p.uri);"
         "const items=(d&&d.contents&&d.contents.items)||[];"
-        "p.contains=items.some(x=>x&&x.uri===track);"
+        "p.contains=tracks.every(t=>items.some(x=>x&&x.uri===t));"
         "}catch(e){p.contains=null;}"
         "}));"
         "return {playlists:pls};"
@@ -1722,14 +1736,23 @@ def playlist_picker(track: str) -> dict:
 
 
 def playlist_add(track: str, playlist: str) -> dict:
-    """Append one track to one playlist."""
-    uri = _track_uri(track)
+    """Append one track (or a comma-separated list) to one playlist."""
+    uris = _track_uris(track)
     pl = _playlist_uri(playlist)
-    if not uri or not pl:
+    if not uris or not pl:
         return {"error": "bad-id"}
     res = _browse(
-        "const t=%s,u=%s;" % (json.dumps(uri), json.dumps(pl))
-        + "try{await P.PlaylistAPI.add(u,[t],{});return {ok:true};}"
+        "const ts=%s,u=%s;" % (json.dumps(uris), json.dumps(pl))
+        # Adding a whole album: skip the tracks that are already in the
+        # playlist so a second tap cannot create duplicates.
+        + "let add=ts;"
+        "if(ts.length>1){"
+        "const d=await P.PlaylistAPI.getPlaylist(u).catch(()=>null);"
+        "const have=new Set((((d&&d.contents&&d.contents.items)||[]))"
+        ".map(x=>x&&x.uri));"
+        "add=ts.filter(t=>!have.has(t));}"
+        "if(!add.length)return {ok:true,count:0};"
+        "try{await P.PlaylistAPI.add(u,add,{});return {ok:true,count:add.length};}"
         "catch(e){return {error:String((e&&e.message)||e)};}",
         timeout=25.0,
         retries=0,
@@ -1740,16 +1763,16 @@ def playlist_add(track: str, playlist: str) -> dict:
 
 
 def playlist_remove(track: str, playlist: str) -> dict:
-    """Remove every occurrence of a track from one playlist."""
-    uri = _track_uri(track)
+    """Remove every occurrence of one or several tracks from one playlist."""
+    uris = _track_uris(track)
     pl = _playlist_uri(playlist)
-    if not uri or not pl:
+    if not uris or not pl:
         return {"error": "bad-id"}
     res = _browse(
-        "const t=%s,u=%s;" % (json.dumps(uri), json.dumps(pl))
+        "const ts=%s,u=%s;" % (json.dumps(uris), json.dumps(pl))
         + "const d=await P.PlaylistAPI.getPlaylist(u);"
         "const items=((d&&d.contents&&d.contents.items)||[])"
-        ".filter(x=>x&&x.uri===t);"
+        ".filter(x=>x&&ts.indexOf(x.uri)>=0);"
         "if(!items.length)return {ok:true,removed:0};"
         "await P.PlaylistAPI.remove(u,items);"
         "return {ok:true,removed:items.length};",
@@ -1762,19 +1785,19 @@ def playlist_remove(track: str, playlist: str) -> dict:
 
 
 def playlist_create(name: str, track: str) -> dict:
-    """Create a playlist, then add the current track to it."""
+    """Create a playlist, then add the current track(s) to it."""
     clean = (name or "").strip()[:100]
     if not clean:
         return {"error": "bad-name"}
-    uri = _track_uri(track)
+    uris = _track_uris(track)
     res = _browse(
-        "const n=%s,t=%s;" % (json.dumps(clean), json.dumps(uri))
+        "const n=%s,ts=%s;" % (json.dumps(clean), json.dumps(uris))
         # The options object is required: createPlaylist(name) destructures
         # `before` from undefined and fails before sending the request.
         + "const uri=await P.RootlistAPI.createPlaylist(n,{});"
         "if(!uri)return {error:'create-failed'};"
         "let added=false,addError=null;"
-        "if(t){try{await P.PlaylistAPI.add(uri,[t],{});added=true;}"
+        "if(ts.length){try{await P.PlaylistAPI.add(uri,ts,{});added=true;}"
         "catch(e){addError=String((e&&e.message)||e);}}"
         "let md=await P.PlaylistAPI.getMetadata(uri).catch(()=>null);"
         # Spotify builds the cover just after the first track is added; one
@@ -1806,6 +1829,385 @@ def play_uri(uri: str) -> bool:
         timeout=8.0,
     )
     return bool(value)
+
+
+# --------------------------------------------------------------------------- #
+# Native-looking context menus
+#
+# The QAM cannot host Spotify's own right-click menu, so the entries are
+# rebuilt from the same platform APIs and the labels come from Spotify's own
+# translation table (English or French, following the running client).
+# --------------------------------------------------------------------------- #
+_CONTEXT_CSS = (
+    "const T=(P.Translations||{});"
+    "const tr=(k,fb)=>{let v=T[k];"
+    "if(v&&typeof v==='object')v=v.other||v.one;"
+    "return v?String(v):fb;};"
+    "const add=(list,id,label,group)=>list.push({id:id,label:label,group:group||''});"
+    "const saved=async(u)=>{try{const r=await P.LibraryAPI.contains(u);"
+    "return !!(r&&r[0]);}catch(e){return false;}};"
+    "const inSet=async(s,u)=>{try{"
+    "const r=await P.CollectionPlatformAPI.contains(s,[u]);"
+    "return !!(r&&r[0]);}catch(e){return false;}};"
+)
+
+
+def context_menu(uri: str, context: str = "") -> dict:
+    """Entries of Spotify's right-click menu, with the live toggle states."""
+    if not isinstance(uri, str) or not _CONTEXT_URI_RE.match(uri):
+        return {"error": "bad-uri"}
+    body = _CONTEXT_CSS + """
+const u=%s,ctx=%s;
+const kind=u.split(':')[1]||'';
+const items=[];const data={kind:kind,uri:u,items:items};
+const share=(label)=>add(items,'share',label,'share');
+if(kind==='track'){
+  const d=await R(G.Definitions.getTrack,{uri:u,locale:LOC}).catch(()=>null);
+  const t=(d&&d.data&&d.data.trackUnion)||{};
+  const ly=!!t.saved;
+  const albumUri=(t.albumOfTrack&&t.albumOfTrack.uri)||'';
+  const artistUri=((t.firstArtist&&t.firstArtist.items&&
+    t.firstArtist.items[0]&&t.firstArtist.items[0].uri))||'';
+  const ign=await inSet('ignoreinrecs',u);
+  data.title=t.name||'';data.albumUri=albumUri;
+  data.artistUri=artistUri;
+  data.shareUrl=((t.sharingInfo&&t.sharingInfo.shareUrl)||'');
+  add(items,'add-to-playlist',
+    tr('contextmenu.add-to-playlist','Add to playlist'),'main');
+  add(items,ly?'unlike':'like',ly?
+    tr('remove_from_your_liked_songs','Remove from your Liked Songs'):
+    tr('save_to_your_liked_songs','Save to your Liked Songs'),'main');
+  add(items,'queue',tr('contextmenu.add-to-queue','Add to queue'),'main');
+  const ctxKind=(ctx.split(':')[1]||'');
+  if(ctx&&ctx!==u){
+    const hidden=await (async()=>{try{
+      const r=await P.FeedbackAPI._client.contains(
+        {contextUri:ctx,uri:[u]});
+      return !!(r&&r.banFound&&r.banFound[0]);
+    }catch(e){return false;}})();
+    const fb=hidden?(ctxKind==='album'?
+      tr('web-player.feedback.show-in-album','Show in this album'):
+      ctxKind==='playlist'?
+      tr('web-player.feedback.show-in-playlist','Show in this playlist'):
+      tr('web-player.feedback.hide-song','Hide this song')):(ctxKind==='album'?
+      tr('web-player.feedback.hide-in-album','Hide in this album'):
+      ctxKind==='playlist'?
+      tr('web-player.feedback.hide-in-playlist','Hide in this playlist'):
+      tr('web-player.feedback.hide-song','Hide this song'));
+    add(items,hidden?'show':'hide',fb,'context');
+  }
+  add(items,ign?'include':'exclude',ign?
+    tr('contextmenu.include-in-recommendations',
+      'Include in your taste profile'):
+    tr('contextmenu.exclude-from-recommendations',
+      'Exclude from your taste profile'),'feedback');
+  add(items,'sleep',tr('web-player.sleep-timer.npv.submenu.label',
+    'Sleep timer'),'sleep');
+  add(items,'radio',tr('contextmenu.go-to-song-radio',
+    'Go to song radio'),'go');
+  if(artistUri)add(items,'artist',tr('contextmenu.go-to-artist',
+    'Go to artist'),'go');
+  if(albumUri&&albumUri!==ctx)add(items,'album',
+    tr('contextmenu.go-to-album','Go to album'),'go');
+  add(items,'credits',tr('contextmenu.show-credits','View credits'),'credits');
+  share(tr('contextmenu.share','Share'));
+  return data;
+}
+if(kind==='album'){
+  const d=await R(G.Definitions.getAlbum,
+    {uri:u,locale:LOC,offset:0,limit:200}).catch(()=>null);
+  const a=(d&&d.data&&d.data.albumUnion)||{};
+  const ly=!!a.saved;
+  const artistUri=((a.artists&&a.artists.items&&
+    a.artists.items[0]&&a.artists.items[0].uri))||'';
+  const artistName=((a.artists&&a.artists.items&&
+    a.artists.items[0]&&a.artists.items[0].profile&&
+    a.artists.items[0].profile.name))||'';
+  const tracks=(((a.tracksV2&&a.tracksV2.items)||[])
+    .map(x=>x&&x.track&&x.track.uri).filter(Boolean));
+  data.title=a.name||'';data.artistUri=artistUri;
+  data.artistName=artistName;data.trackIds=tracks;
+  data.shareUrl=((a.sharingInfo&&a.sharingInfo.shareUrl)||'');
+  add(items,ly?'unsave':'save',ly?
+    tr('contextmenu.remove-from-library','Remove from Your Library'):
+    tr('contextmenu.add-to-library','Add to Your Library'),'main');
+  add(items,'queue',tr('contextmenu.add-to-queue','Add to queue'),'main');
+  if(artistUri)add(items,'radio',
+    tr('contextmenu.go-to-artist-radio','Go to artist radio'),'go');
+  add(items,'add-to-playlist',
+    tr('contextmenu.add-to-playlist','Add to playlist'),'main');
+  add(items,'download',tr('contextmenu.download','Download'),'download');
+  share(tr('contextmenu.share','Share'));
+  return data;
+}
+if(kind==='artist'){
+  const d=await R(G.Definitions.queryArtistOverview,
+    {uri:u,locale:LOC,includePrerelease:true}).catch(()=>null);
+  const a=(d&&d.data&&d.data.artistUnion)||{};
+  const ly=!!a.saved;const ban=await inSet('artistban',u);
+  data.title=(a.profile&&a.profile.name)||'';
+  data.shareUrl=((a.sharingInfo&&a.sharingInfo.shareUrl)||'');
+  add(items,ly?'unfollow':'follow',ly?
+    tr('contextmenu.unfollow','Unfollow'):
+    tr('contextmenu.follow','Follow'),'main');
+  add(items,ban?'unban':'ban',ban?
+    tr('artist.ban-label.unban','Allow this artist to play'):
+    tr('artist.ban-label.ban',"Don't play this artist"),'main');
+  add(items,'radio',
+    tr('contextmenu.go-to-artist-radio','Go to artist radio'),'go');
+  add(items,'report',tr('contextmenu.report','Report'),'report');
+  share(tr('contextmenu.share','Share'));
+  return data;
+}
+if(kind==='playlist'){
+  const md=await P.PlaylistAPI.getMetadata(u).catch(()=>null)||{};
+  const ly=md.isSaved!==false?await saved(u):false;
+  data.title=md.name||'';
+  data.shareUrl=((md.sharingInfo&&md.sharingInfo.shareUrl)||'');
+  add(items,ly?'unsave':'save',ly?
+    tr('contextmenu.remove-from-library','Remove from Your Library'):
+    tr('contextmenu.add-to-library','Add to Your Library'),'main');
+  add(items,'queue',tr('contextmenu.add-to-queue','Add to queue'),'main');
+  add(items,'download',tr('contextmenu.download','Download'),'download');
+  share(tr('contextmenu.share','Share'));
+  return data;
+}
+return {error:'bad-uri'};
+""" % (json.dumps(uri), json.dumps(context or ""))
+    return _browse(body, timeout=30.0, retries=0)
+
+
+_CONTEXT_ACTIONS = {
+    "like", "unlike", "save", "unsave", "follow", "unfollow",
+    "exclude", "include", "ban", "unban", "hide", "show", "queue",
+    "download", "undownload", "copy-link", "copy-uri", "copy-embed",
+    "radio", "report", "credits",
+}
+
+
+def context_action(action: str, uri: str, context: str = "") -> dict:
+    """Run one of the entries returned by context_menu()."""
+    if action not in _CONTEXT_ACTIONS:
+        return {"error": "bad-action"}
+    if not isinstance(uri, str) or not _CONTEXT_URI_RE.match(uri):
+        return {"error": "bad-uri"}
+    body = (
+        "const u=%s,ctx=%s,act=%s;" % (
+            json.dumps(uri), json.dumps(context or ""), json.dumps(action)
+        )
+        + "const kind=u.split(':')[1]||'';"
+        "const ok=()=>({ok:true});"
+        "if(act==='like'||act==='save'||act==='follow'){"
+        "await P.LibraryAPI.add({uris:[u]});return ok();}"
+        "if(act==='unlike'||act==='unsave'||act==='unfollow'){"
+        "await P.LibraryAPI.remove({uris:[u]});return ok();}"
+        "if(act==='exclude'){"
+        "await P.CollectionPlatformAPI.add('ignoreinrecs',[u]);return ok();}"
+        "if(act==='include'){"
+        "await P.CollectionPlatformAPI.remove('ignoreinrecs',[u]);return ok();}"
+        "if(act==='ban'){"
+        "await P.CollectionPlatformAPI.add('artistban',[u]);"
+        "await P.LibraryAPI.remove({uris:[u],silent:true}).catch(()=>{});"
+        "return ok();}"
+        "if(act==='unban'){"
+        "await P.CollectionPlatformAPI.remove('artistban',[u]);return ok();}"
+        "if(act==='hide'){"
+        "const F=P.FeedbackAPI;"
+        "await F.addContextTrackBan(ctx,u);return ok();}"
+        "if(act==='show'){"
+        "const F=P.FeedbackAPI;"
+        "await F.removeContextTrackBan(ctx,u);return ok();}"
+        "if(act==='download'){"
+        "await P.OfflineAPI.addDownload(u);return ok();}"
+        "if(act==='undownload'){"
+        "await P.OfflineAPI.removeDownload(u);return ok();}"
+        "if(act==='copy-uri'){"
+        "await P.ClipboardAPI.copy(u);return {ok:true,url:u};}"
+        "if(act==='copy-embed'){"
+        "const url='https://open.spotify.com/embed/'+kind+'/'+"
+        "u.split(':').pop();"
+        "const code='<iframe style=\"border-radius:12px\" src=\"'+url+'\" "
+        "width=\"100%\" height=\"352\" frameborder=\"0\" allowfullscreen=\"\" "
+        "allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; "
+        "picture-in-picture\" loading=\"lazy\"></iframe>';"
+        "await P.ClipboardAPI.copy(code);return {ok:true,url:code};}"
+        "if(act==='report'){"
+        "const url=await P.ReportAPI.getReportURL(u).catch(()=>'');"
+        "return url?{ok:true,url:url}:{error:'no-report'};}"
+        "if(act==='queue'){"
+        "let uris=[u];"
+        "if(kind==='album'){"
+        "const d=await R(G.Definitions.getAlbum,"
+        "{uri:u,locale:LOC,offset:0,limit:500}).catch(()=>null);"
+        "const al=(d&&d.data&&d.data.albumUnion)||{};"
+        "uris=(((al.tracksV2&&al.tracksV2.items)||[])"
+        ".map(x=>x&&x.track&&x.track.uri).filter(Boolean));}"
+        "else if(kind==='playlist'){"
+        "const d=await P.PlaylistAPI.getPlaylist(u).catch(()=>null);"
+        "uris=((((d&&d.contents&&d.contents.items)||[]))"
+        ".map(x=>x&&x.uri)"
+        ".filter(x=>typeof x==='string'&&x.indexOf('spotify:track:')===0));}"
+        "if(!uris.length)return {error:'empty'};"
+        "await P.PlayerAPI.addToQueue(uris);"
+        "return {ok:true,count:uris.length};}"
+        "if(act==='radio'){"
+        "const url='https://spclient.wg.spotify.com/inspiredby-mix/v2/"
+        "seed_to_playlist/'+u+'?response-format=json';"
+        "const r=await S.CosmosAsync.get(url);"
+        "const pl=(r&&r.mediaItems&&r.mediaItems[0]&&"
+        "r.mediaItems[0].uri)||'';"
+        "return pl?{ok:true,playlist:pl}:{error:'no-radio'};}"
+        "if(act==='copy-link'){"
+        "let url='';"
+        "if(kind==='track'){"
+        "const d=await R(G.Definitions.getTrack,{uri:u,locale:LOC})"
+        ".catch(()=>null);"
+        "const t=(d&&d.data&&d.data.trackUnion)||{};"
+        "url=(t.sharingInfo&&t.sharingInfo.shareUrl)||'';}"
+        "else if(kind==='album'){"
+        "const d=await R(G.Definitions.getAlbum,"
+        "{uri:u,locale:LOC,offset:0,limit:1}).catch(()=>null);"
+        "const a=(d&&d.data&&d.data.albumUnion)||{};"
+        "url=(a.sharingInfo&&a.sharingInfo.shareUrl)||'';}"
+        "else if(kind==='artist'){"
+        "const d=await R(G.Definitions.queryArtistOverview,"
+        "{uri:u,locale:LOC,includePrerelease:true}).catch(()=>null);"
+        "const a=(d&&d.data&&d.data.artistUnion)||{};"
+        "url=(a.sharingInfo&&a.sharingInfo.shareUrl)||'';}"
+        "if(!url){url='https://open.spotify.com/'+kind+'/'+u.split(':').pop();}"
+        "await P.ClipboardAPI.copy(url);return {ok:true,url:url};}"
+        "if(act==='credits'){"
+        "const d=await R(G.Definitions.queryTrackCreditsModal,"
+        "{trackUri:u,contributorsLimit:100,contributorsOffset:0})"
+        ".catch(()=>null);"
+        "const t=(d&&d.data&&d.data.trackUnion)||{};"
+        "const ct=(t.creditsTrait&&t.creditsTrait.contributors&&"
+        "t.creditsTrait.contributors.items)||[];"
+        "const groups=[];const seen={};"
+        "for(const c of ct){"
+        "const g=(c.roleGroup&&c.roleGroup.name)||'Credits';"
+        "if(!seen[g]){seen[g]={name:g,entries:[]};groups.push(seen[g]);}"
+        "seen[g].entries.push({name:c.name||'',role:c.role||''});}"
+        "return {ok:true,groups:groups};}"
+        "return {error:'bad-action'};"
+    )
+    res = _browse(body, timeout=35.0, retries=0)
+    if action in ("like", "unlike", "save", "unsave", "follow", "unfollow"):
+        _invalidate_picker_cache()
+    return res
+
+
+# --------------------------------------------------------------------------- #
+# Sleep timer
+#
+# Options match Spotify's own submenu: 5/10/15/30/45 minutes, 1 hour, end of
+# the current track, or off. A daemon thread pauses playback; "end of track"
+# watches the MPRIS track id (and the position as a fallback).
+# --------------------------------------------------------------------------- #
+_SLEEP_LOCK = threading.Lock()
+_SLEEP = {"token": 0, "mode": "", "end": 0.0, "track": ""}
+
+
+def _sleep_reset(token: int) -> None:
+    with _SLEEP_LOCK:
+        if _SLEEP["token"] == token:
+            _SLEEP.update(mode="", end=0.0, track="")
+
+
+def _sleep_minutes(token: int, seconds: float) -> None:
+    end = time.time() + seconds
+    while True:
+        time.sleep(0.5)
+        with _SLEEP_LOCK:
+            if _SLEEP["token"] != token:
+                return
+        if time.time() >= end:
+            pause()
+            _sleep_reset(token)
+            return
+
+
+def _sleep_track(token: int, track_id: str) -> None:
+    while True:
+        time.sleep(0.6)
+        with _SLEEP_LOCK:
+            if _SLEEP["token"] != token:
+                return
+        st = get_status()
+        current = str(st.get("trackId") or "")
+        # MPRIS prefixes the id with the instance name; compare the tail.
+        cur_id = current.split(":")[-1]
+        want_id = track_id.split(":")[-1]
+        if cur_id and want_id and cur_id != want_id:
+            pause()
+            _sleep_reset(token)
+            return
+        duration = int(st.get("duration") or 0)
+        position = int(st.get("position") or 0)
+        if duration and position and position >= duration - 900:
+            pause()
+            _sleep_reset(token)
+            return
+
+
+def sleep_timer(choice: Any) -> dict:
+    """Set/cancel Spotify's sleep timer.
+
+    `choice` is "off", "track", or a number of minutes (5, 10, 15, 30, 45,
+    60). Returns the state the timer ended up in.
+    """
+    with _SLEEP_LOCK:
+        token = int(_SLEEP["token"]) + 1
+        _SLEEP.update(token=token, mode="", end=0.0, track="")
+    if choice in (None, "", "off", 0):
+        return {"mode": "off"}
+    if choice == "track":
+        st = get_status()
+        track_id = str(st.get("trackId") or "")
+        with _SLEEP_LOCK:
+            _SLEEP.update(mode="track", track=track_id)
+        threading.Thread(
+            target=_sleep_track, args=(token, track_id), daemon=True
+        ).start()
+        return {"mode": "track"}
+    try:
+        minutes = float(choice)
+    except (TypeError, ValueError):
+        return {"error": "bad-choice"}
+    if minutes <= 0:
+        return {"mode": "off"}
+    seconds = minutes * 60.0
+    with _SLEEP_LOCK:
+        _SLEEP.update(mode="minutes", end=time.time() + seconds)
+    threading.Thread(
+        target=_sleep_minutes, args=(token, seconds), daemon=True
+    ).start()
+    return {"mode": "minutes", "minutes": minutes}
+
+
+def sleep_timer_status() -> dict:
+    with _SLEEP_LOCK:
+        mode = _SLEEP["mode"]
+        end = float(_SLEEP["end"] or 0.0)
+    if mode == "minutes":
+        return {"mode": mode, "remaining": max(0, int(end - time.time()))}
+    return {"mode": mode or "off"}
+
+
+def open_url(url: str) -> bool:
+    """Open an http(s) link in the desktop browser (share / report links)."""
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return False
+    try:
+        subprocess.Popen(
+            ["xdg-open", url],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return True
+    except Exception:
+        return False
 
 
 def _launch_command() -> List[str]:
@@ -2028,3 +2430,367 @@ def toggle_shuffle() -> Optional[bool]:
 def quit_app() -> bool:
     ok, _ = _dbus_call("Quit", iface=ROOT_IFACE)
     return ok
+
+
+# --------------------------------------------------------------------------- #
+# Audio balance (Spotify vs the rest of the system)
+#
+# A symmetric "party chat mix" for the QAM. At 50 both sides keep their normal
+# volume; moving right attenuates every non-Spotify media stream, moving left
+# attenuates Spotify. Only attenuation is applied, so nothing can clip.
+#
+# Voice chat (Discord / Vesktop / Steamcord, media.role=communication) and
+# notification/UI sounds are never touched: the mix cannot silence friends or
+# Steam's own sounds. Nothing is applied while no Spotify stream exists, and
+# the level is persisted so the watcher can re-apply it to new streams.
+# --------------------------------------------------------------------------- #
+
+MIX_NEUTRAL = 50
+
+
+def _pactl(*args: str) -> str:
+    """Run `pactl` and return stdout, or "" on any failure."""
+    try:
+        proc = subprocess.run(
+            ["pactl", *args],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            env=_user_env(),
+        )
+        if proc.returncode != 0:
+            return ""
+        return proc.stdout
+    except Exception:
+        return ""
+
+
+_MIX_STATE: Dict[str, Any] = {
+    "mix": MIX_NEUTRAL,
+    "touched": {},     # sink-input index -> {identity, original, applied}
+    "baselines": {},   # application key -> {original, applied} (persisted)
+    "active": False,
+    "loaded": False,
+}
+_MIX_LOCK = threading.RLock()
+_MIX_STATE_DIR = ""
+
+
+def _mix_state_path() -> Path:
+    base = _MIX_STATE_DIR or os.path.expanduser("~/.config/spotideck")
+    return Path(base) / "audio_mix.json"
+
+
+def mix_levels(mix: int) -> Tuple[int, int]:
+    """Return (spotify %, rest %) for a 0..100 slider (50 = 100/100)."""
+    try:
+        m = max(0, min(100, int(mix)))
+    except Exception:
+        m = MIX_NEUTRAL
+    return min(100, m * 2), min(100, (100 - m) * 2)
+
+
+def _mix_volume_list(si: Dict[str, Any]) -> List[int]:
+    out: List[int] = []
+    volumes = si.get("volume") or {}
+    if not isinstance(volumes, dict):
+        return out
+    for value in volumes.values():
+        try:
+            pct = str(value.get("value_percent", "100%")).rstrip("%")
+            out.append(max(0, min(100, round(float(pct)))))
+        except Exception:
+            out.append(100)
+    return out
+
+
+def _mix_set_volume(index: str, volumes: List[int]) -> None:
+    if not volumes:
+        return
+    _pactl("set-sink-input-volume", index,
+           *[f"{max(0, min(100, int(v)))}%" for v in volumes])
+
+
+def _mix_props(si: Dict[str, Any]) -> Dict[str, Any]:
+    props = si.get("properties") or {}
+    return props if isinstance(props, dict) else {}
+
+
+def _mix_blob(si: Dict[str, Any]) -> str:
+    props = _mix_props(si)
+    return " ".join(
+        str(props.get(key, ""))
+        for key in ("application.name", "application.id",
+                    "application.process.binary", "media.name")
+    ).lower()
+
+
+def _mix_is_spotify(si: Dict[str, Any]) -> bool:
+    return "spotify" in _mix_blob(si)
+
+
+def _mix_is_voice(si: Dict[str, Any]) -> bool:
+    """Discord / Vesktop / Steamcord or any communication stream."""
+    role = str(_mix_props(si).get("media.role", "")).lower()
+    if role in ("communication", "phone", "voice"):
+        return True
+    blob = _mix_blob(si)
+    return any(word in blob for word in ("discord", "vesktop", "steamcord"))
+
+
+def _mix_is_notification(si: Dict[str, Any]) -> bool:
+    role = str(_mix_props(si).get("media.role", "")).lower()
+    return role in ("event", "notification")
+
+
+def _mix_key(si: Dict[str, Any]) -> str:
+    props = _mix_props(si)
+    return str(props.get("application.id")
+               or props.get("application.process.binary")
+               or props.get("application.name") or "")
+
+
+def _mix_identity(si: Dict[str, Any]) -> Tuple[str, str, str, str]:
+    props = _mix_props(si)
+    return (
+        str(si.get("client", "")),
+        str(props.get("application.process.id", "")),
+        str(props.get("application.process.binary", "")),
+        str(props.get("media.name", "")),
+    )
+
+
+def _mix_restore_stream(index: str, saved: Dict[str, Any],
+                        current: List[int]) -> None:
+    """Put a stream back to its baseline, but never override an external change."""
+    original = saved.get("original") or []
+    applied = saved.get("applied") or []
+    if original and current == applied:
+        _mix_set_volume(index, original)
+
+
+def _mix_save_locked() -> None:
+    try:
+        path = _mix_state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "mix": int(_MIX_STATE["mix"]),
+            "baselines": _MIX_STATE["baselines"],
+        }
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def audio_mix_load(state_dir: str = "") -> None:
+    """Load the persisted level/baselines once. Safe to call repeatedly."""
+    global _MIX_STATE_DIR
+    with _MIX_LOCK:
+        if state_dir:
+            _MIX_STATE_DIR = state_dir
+        if _MIX_STATE.get("loaded"):
+            return
+        _MIX_STATE["loaded"] = True
+        try:
+            data = json.loads(_mix_state_path().read_text(encoding="utf-8"))
+            _MIX_STATE["mix"] = max(
+                0, min(100, int(data.get("mix", MIX_NEUTRAL)))
+            )
+            baselines: Dict[str, Dict[str, List[int]]] = {}
+            raw = data.get("baselines")
+            if isinstance(raw, dict):
+                for key, val in raw.items():
+                    if not isinstance(key, str) or not isinstance(val, dict):
+                        continue
+                    original = [
+                        max(0, min(100, int(v)))
+                        for v in val.get("original", [])
+                        if isinstance(v, (int, float))
+                    ]
+                    applied = [
+                        max(0, min(100, int(v)))
+                        for v in val.get("applied", [])
+                        if isinstance(v, (int, float))
+                    ]
+                    if original:
+                        baselines[key] = {
+                            "original": original,
+                            "applied": applied or list(original),
+                        }
+            _MIX_STATE["baselines"] = baselines
+        except Exception:
+            pass
+
+
+def _mix_require_loaded() -> None:
+    if not _MIX_STATE.get("loaded"):
+        audio_mix_load()
+
+
+def audio_mix_wanted() -> bool:
+    """True while the mix is off-centre or baselines remain to be restored."""
+    with _MIX_LOCK:
+        _mix_require_loaded()
+        return (int(_MIX_STATE["mix"]) != MIX_NEUTRAL
+                or bool(_MIX_STATE["baselines"]))
+
+
+def _mix_payload() -> Dict[str, Any]:
+    spotify, others = mix_levels(_MIX_STATE["mix"])
+    return {
+        "mix": int(_MIX_STATE["mix"]),
+        "spotify": spotify,
+        "others": others,
+        "active": bool(_MIX_STATE.get("active")),
+    }
+
+
+def get_audio_mix() -> dict:
+    with _MIX_LOCK:
+        _mix_require_loaded()
+        return _mix_payload()
+
+
+def apply_audio_mix() -> dict:
+    """Reconcile every PipeWire playback stream with the current mix."""
+    with _MIX_LOCK:
+        _mix_require_loaded()
+        touched: Dict[str, Dict[str, Any]] = _MIX_STATE["touched"]
+        baselines: Dict[str, Dict[str, List[int]]] = _MIX_STATE["baselines"]
+        try:
+            inputs = json.loads(
+                _pactl("--format=json", "list", "sink-inputs") or "[]"
+            )
+        except Exception:
+            return _mix_payload()
+        if not isinstance(inputs, list):
+            inputs = []
+
+        present = {str(si.get("index")) for si in inputs}
+        for index in list(touched):
+            if index not in present:
+                touched.pop(index, None)
+
+        # Only active when Spotify is actually present: attenuating the game
+        # while Spotify is closed would just make everything quieter.
+        active = (int(_MIX_STATE["mix"]) != MIX_NEUTRAL
+                  and any(_mix_is_spotify(si) for si in inputs))
+        spotify_gain, others_gain = mix_levels(_MIX_STATE["mix"])
+
+        for si in inputs:
+            index = str(si.get("index"))
+            volumes = _mix_volume_list(si)
+            if not volumes:
+                continue
+            identity = _mix_identity(si)
+            saved = touched.get(index)
+            if saved and saved.get("identity") != identity:
+                touched.pop(index, None)
+                saved = None
+
+            # Voice chat and UI/notification sounds are out of scope.
+            if _mix_is_notification(si) or _mix_is_voice(si):
+                if saved:
+                    _mix_restore_stream(index, saved, volumes)
+                touched.pop(index, None)
+                continue
+
+            key = _mix_key(si)
+
+            if not active:
+                if saved:
+                    _mix_restore_stream(index, saved, volumes)
+                    touched.pop(index, None)
+                else:
+                    # WirePlumber may have restored the reduced volume we set
+                    # on a previous stream of the same app: undo it.
+                    base = baselines.get(key)
+                    if base and volumes == base.get("applied"):
+                        _mix_set_volume(index, base.get("original") or volumes)
+                        baselines.pop(key, None)
+                continue
+
+            gain = spotify_gain if _mix_is_spotify(si) else others_gain
+            if saved is None:
+                base = baselines.get(key)
+                if base and volumes == base.get("applied"):
+                    original = list(base.get("original") or volumes)
+                else:
+                    original = list(volumes)
+                saved = {
+                    "identity": identity,
+                    "original": original,
+                    "applied": list(volumes),
+                }
+            elif volumes != saved.get("applied"):
+                # Someone changed this stream outside the plugin: adopt the
+                # new level as the baseline instead of fighting them.
+                saved = {
+                    "identity": identity,
+                    "original": list(volumes),
+                    "applied": list(volumes),
+                }
+
+            target = [
+                max(0, min(100, round(value * gain / 100)))
+                for value in saved["original"]
+            ]
+            if volumes != target:
+                _mix_set_volume(index, target)
+            saved["applied"] = list(target)
+            touched[index] = saved
+            if key:
+                baselines[key] = {
+                    "original": list(saved["original"]),
+                    "applied": list(target),
+                }
+
+        _MIX_STATE["active"] = active
+        _mix_save_locked()
+        return _mix_payload()
+
+
+def audio_mix_restore() -> None:
+    """Undo every attenuation this plugin applied and forget baselines."""
+    with _MIX_LOCK:
+        _mix_require_loaded()
+        touched: Dict[str, Dict[str, Any]] = _MIX_STATE["touched"]
+        try:
+            inputs = json.loads(
+                _pactl("--format=json", "list", "sink-inputs") or "[]"
+            )
+        except Exception:
+            inputs = []
+        by_index = {
+            str(si.get("index")): si
+            for si in inputs if isinstance(si, dict)
+        }
+        for index, saved in list(touched.items()):
+            si = by_index.get(index)
+            if si is not None:
+                _mix_restore_stream(index, saved, _mix_volume_list(si))
+        touched.clear()
+        _MIX_STATE["baselines"].clear()
+        _MIX_STATE["active"] = False
+        _mix_save_locked()
+
+
+def set_audio_mix(mix: int) -> dict:
+    """Set the balance (0 = Spotify only, 100 = everything else only)."""
+    try:
+        value = max(0, min(100, int(mix)))
+    except Exception:
+        return get_audio_mix()
+    with _MIX_LOCK:
+        _MIX_STATE["mix"] = value
+        _mix_save_locked()
+    if value == MIX_NEUTRAL:
+        audio_mix_restore()
+        return get_audio_mix()
+    return apply_audio_mix()
+
+
+def reset_audio_mix() -> dict:
+    return set_audio_mix(MIX_NEUTRAL)

@@ -99,6 +99,7 @@ class Plugin:
         self._signal_stop = threading.Event()
         self._signal_thread = None
         self._liked_task = None
+        self._mix_task = None
 
     # ------------------------------------------------------------------ #
     # Startup / lifecycle
@@ -255,13 +256,77 @@ class Plugin:
         self._startup_task = asyncio.create_task(self._startup())
         self._poll_task = asyncio.create_task(self._poll_loop())
         self._watch_task = asyncio.create_task(self._watch_loop())
+        # Audio balance: restore the persisted level and follow PipeWire so a
+        # game started after the slider moved is caught immediately.
+        await asyncio.to_thread(
+            sb.audio_mix_load,
+            getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "") or "",
+        )
+        self._mix_task = asyncio.create_task(self._mix_watch())
+
+    async def _mix_watch(self):
+        """Keep PipeWire stream volumes in sync with the balance slider.
+
+        `pactl subscribe` reacts as soon as a new stream appears (a game
+        launched after the slider moved) or an existing one changes; the 4 s
+        timeout is a cheap fallback reconcile.
+        """
+        if shutil.which("pactl") is None:
+            decky.logger.warning(
+                "[SpotiDeck] pactl not found; audio balance disabled"
+            )
+            return
+        while not self._stop:
+            if not await asyncio.to_thread(sb.audio_mix_wanted):
+                await asyncio.sleep(2)
+                continue
+            proc = None
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "pactl", "subscribe",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    env=sb._user_env(),
+                )
+                while (not self._stop
+                       and await asyncio.to_thread(sb.audio_mix_wanted)):
+                    try:
+                        line = await asyncio.wait_for(
+                            proc.stdout.readline(), timeout=4
+                        )
+                    except asyncio.TimeoutError:
+                        await asyncio.to_thread(sb.apply_audio_mix)
+                        continue
+                    if not line:
+                        break
+                    if b"sink-input" in line and (
+                        b"'new'" in line or b"'change'" in line
+                    ):
+                        await asyncio.to_thread(sb.apply_audio_mix)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                decky.logger.warning(
+                    f"[SpotiDeck] audio balance watcher: {e!r}"
+                )
+            finally:
+                if proc is not None and proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        await proc.wait()
+                    except Exception:
+                        pass
+            await asyncio.sleep(2)
 
     async def _unload(self):
         decky.logger.info("[SpotiDeck] backend unloading (Spotify kept alive)")
         self._stop = True
         self._signal_stop.set()
         for task in (self._poll_task, self._startup_task, self._watch_task,
-                     self._liked_task):
+                     self._liked_task, self._mix_task):
             if task and not task.done():
                 task.cancel()
                 try:
@@ -269,6 +334,19 @@ class Plugin:
                 except asyncio.CancelledError:
                     pass
         self._liked_task = None
+        self._mix_task = None
+        # Drop any sleep-timer thread so it cannot pause a later session.
+        try:
+            sb.sleep_timer("off")
+        except Exception:
+            pass
+        # Never leave the game/Discord quieter after the plugin goes away.
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(sb.audio_mix_restore), timeout=2.0
+            )
+        except Exception:
+            pass
         # Decky kills a plugin that takes more than 5 s to unload. Keep this
         # path short: a to_thread call cannot be cancelled, so bound both the
         # watcher join and the legacy overlay cleanup.
@@ -333,6 +411,16 @@ class Plugin:
         await self._ensure()
         return await asyncio.to_thread(sb.set_volume, volume)
 
+    async def get_mix(self):
+        """Current game/Spotify balance (system audio, pactl)."""
+        return await asyncio.to_thread(sb.get_audio_mix)
+
+    async def set_mix(self, mix: int):
+        return await asyncio.to_thread(sb.set_audio_mix, mix)
+
+    async def reset_mix(self):
+        return await asyncio.to_thread(sb.reset_audio_mix)
+
     async def seek(self, position_ms: int):
         await self._ensure()
         ok = await asyncio.to_thread(sb.seek, position_ms)
@@ -347,6 +435,32 @@ class Plugin:
         """Add/remove the current track from Liked Songs (real Spotify state)."""
         await self._ensure()
         return await asyncio.to_thread(sb.toggle_like)
+
+    async def context_menu(self, uri: str, context: str = ""):
+        """Right-click menu entries for a track / album / artist / playlist."""
+        await self._ensure()
+        res = await asyncio.to_thread(sb.context_menu, uri, context)
+        self._log_browse("context_menu", res, f" {uri}")
+        return res
+
+    async def context_menu_action(self, action: str, uri: str, context: str = ""):
+        """Run one entry returned by context_menu()."""
+        await self._ensure()
+        res = await asyncio.to_thread(sb.context_action, action, uri, context)
+        self._log_browse("context_action", res, f" {action} {uri}")
+        return res
+
+    async def sleep_timer(self, choice):
+        """Set/cancel Spotify's sleep timer (\"off\", \"track\" or minutes)."""
+        await self._ensure()
+        return await asyncio.to_thread(sb.sleep_timer, choice)
+
+    async def sleep_timer_status(self):
+        return await asyncio.to_thread(sb.sleep_timer_status)
+
+    async def open_url(self, url: str):
+        """Open a share/report link in the desktop browser."""
+        return await asyncio.to_thread(sb.open_url, url)
 
     async def get_upcoming(self, limit: int = 4):
         """Next queue tracks, so the frontend can preload their covers."""

@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.3.0 — 2026-12-09
+
+### Added
+
+- **Native context menus**: press **Y** on any track, album, artist or
+  playlist row (or **More…** on the album and artist pages) to open a
+  Steam-native menu with the same actions as Spotify's right-click menu:
+  add to playlist, like/save, queue, hide/show in this album or playlist,
+  exclude from the taste profile, sleep timer, radio, go to artist / album,
+  credits, download, follow, don't-play-this-artist, report and share.
+  - Labels follow Spotify's language (English or French) and toggle to the
+    live state: like/unlike, save/remove, follow/unfollow, hide/show.
+  - **Share** copies the link, the URI or the embed code, and opens
+    WhatsApp, X, Facebook, Telegram, Reddit or Gmail with the track.
+  - **Sleep timer**: 5, 10, 15, 30 or 45 minutes, 1 hour, end of track, or
+    turn the running timer off.
+  - **View credits** lists the artists, composition and production credits
+    Spotify exposes for the track.
+  - **Add to playlist** on an album adds every track of the album and skips
+    the ones already in the playlist.
+- **Audio balance**: a second slider under Volume mixes Spotify against the
+  rest of the system (game, browser, system sounds), like a party chat mix.
+  Centred both sides play at their normal level; moving right attenuates
+  everything except Spotify, moving left attenuates Spotify. The two live
+  percentages are shown next to the label, and the part of the track not yet
+  reached (the Spotify side) is painted Spotify green. Only attenuation is
+  used, so nothing can clip.
+  - Voice chat (Discord/Vesktop/Steamcord) and notification/UI sounds are
+    never touched.
+  - The level is remembered across restarts and re-applied to new streams
+    (a game launched after moving the slider is caught immediately).
+  - Everything is restored when the slider returns to the centre or the plugin
+    is unloaded.
+
+### Notes
+
+- Requires `pactl` (PipeWire/PulseAudio), already present on SteamOS. No extra
+  permission is needed: the backend runs as the deck user.
+
 ## 1.2.0 — 2026-12-04
 
 First public update since 1.0.43. This release turns the player into a full

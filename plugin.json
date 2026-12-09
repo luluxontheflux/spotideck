@@ -5,7 +5,7 @@
   "flags": [],
   "publish": {
     "tags": ["music", "spotify", "media"],
-    "description": "Spotify in the Steam Deck Quick Access Menu: live track info, full playback and volume controls, search, library and recently played, album and artist pages, playlist management, and one-click GitHub updates. Spotify keeps playing in the background.",
+    "description": "Spotify in the Steam Deck Quick Access Menu: live track info, full playback and volume controls, game/Spotify audio balance, search, library and recently played, album and artist pages, playlist management, and one-click GitHub updates. Spotify keeps playing in the background.",
     "image": "https://raw.githubusercontent.com/luluxontheflux/spotideck/main/assets/icon.png"
   }
 }

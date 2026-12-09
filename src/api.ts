@@ -69,6 +69,23 @@ export const toggleLike = callable<[], boolean | null>("toggle_like");
 export const restartSpotify = callable<[], boolean>("restart_spotify");
 
 // ---------------------------------------------------------------------------
+// Audio balance between Spotify and the rest of the system (PipeWire/pactl).
+// `mix`: 0 = Spotify only, 50 = neutral, 100 = everything else only.
+// `spotify` / `others`: the percentage each side currently plays at.
+// `active`: a Spotify stream is present and the mix is being applied.
+// ---------------------------------------------------------------------------
+export interface AudioMixState {
+  mix: number;
+  spotify: number;
+  others: number;
+  active: boolean;
+}
+
+export const getMix = callable<[], AudioMixState>("get_mix");
+export const setMix = callable<[mix: number], AudioMixState>("set_mix");
+export const resetMix = callable<[], AudioMixState>("reset_mix");
+
+// ---------------------------------------------------------------------------
 // GitHub updates
 // ---------------------------------------------------------------------------
 export interface UpdateInfo {
@@ -173,6 +190,59 @@ export const browseRecent = callable<[], { tracks: BrowseItem[]; error?: string 
   "browse_recent"
 );
 export const playUri = callable<[uri: string], boolean>("play_uri");
+
+// Native-looking right-click menu rebuilt from Spotify's platform APIs.
+export interface ContextMenuItem {
+  id: string;
+  label: string;
+  /** main / feedback / go / download / share: used for separators. */
+  group?: string;
+}
+
+export interface ContextMenuData {
+  kind?: string;
+  uri?: string;
+  title?: string;
+  albumUri?: string;
+  artistUri?: string;
+  artistName?: string;
+  trackIds?: string[];
+  shareUrl?: string;
+  items?: ContextMenuItem[];
+  error?: string;
+}
+
+export interface ContextCreditGroup {
+  name: string;
+  entries: Array<{ name: string; role: string }>;
+}
+
+export const contextMenu = callable<
+  [uri: string, context?: string],
+  ContextMenuData
+>("context_menu");
+
+export interface ContextActionResult {
+  ok?: boolean;
+  error?: string;
+  playlist?: string;
+  url?: string;
+  count?: number;
+  groups?: ContextCreditGroup[];
+}
+
+export const sleepTimer = callable<[choice: string | number], { mode?: string; minutes?: number; error?: string }>(
+  "sleep_timer"
+);
+export const sleepTimerStatus = callable<[], { mode?: string; remaining?: number }>(
+  "sleep_timer_status"
+);
+export const openUrl = callable<[url: string], boolean>("open_url");
+
+export const contextMenuAction = callable<
+  [action: string, uri: string, context?: string],
+  ContextActionResult
+>("context_menu_action");
 
 // Language of the running Spotify Flatpak (e.g. "en", "fr-FR").
 export const getLocale = callable<
