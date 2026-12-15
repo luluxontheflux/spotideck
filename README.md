@@ -12,26 +12,42 @@ A Decky Loader plugin that integrates Spotify into the Steam Deck Gaming Mode Qu
 
 ## Features
 
-- **Auto-launch**: Automatically starts Spotify Flatpak in background when opening the plugin
-- **MPRIS Control**: Full playback control via D-Bus MPRIS (Play/Pause, Next, Previous, Seek, Volume)
-- **Real-time Updates**: Live track info, progress, and status via D-Bus PropertiesChanged signals
-- **Native UI**: SteamOS-styled compact interface with album art, track info, progress bar, and controls
-- **Album / Artist Shortcuts**: Two QAM-wide buttons under the transport controls open the current track's album or artist page (a native list menu picks the artist when there are several)
-- **Audio Balance**: A second slider mixes Spotify against everything else (game, browser, system). Voice chat (Discord/Vesktop) and notification sounds are never attenuated
-- **Like Button**: Like/unlike the current track (shown only when Spotify exposes it)
-- **Context Menus**: **X** on any track, album, artist or playlist row (or **More…** on album/artist pages) opens Spotify's right-click actions as a native Steam menu, including sleep timer, credits and share
-- **Add to Playlist**: Check/uncheck one or more playlists (already-added state included) or create a new one from the QAM
-- **GitHub Updates**: Checks the latest GitHub release and shows an **Install** button above the cover; downloads and installs it in place, then reloads the plugin
-- **Spotify Language**: Follows the Spotify Flatpak language (English and French; other locales fall back to English)
-- **Background Operation**: Spotify keeps running when QAM is closed
-- **No Steam Integration**: Doesn't add Spotify to Steam library or create shortcuts
+**Playback**
+- Full MPRIS control (play/pause, previous/next, seek, volume) with live track info, progress and album art from D-Bus signals
+- Shuffle and like/unlike that reflect Spotify's real state
+- Auto-launches the Spotify Flatpak in the background; playback keeps going when the QAM closes
+
+**Audio balance**
+- A second slider under Volume mixes Spotify against everything else (game, browser, system), with live percentages
+- Attenuation only, so nothing can clip: centred both sides play at 100%, moving the slider attenuates one side
+- Voice chat (Discord/Vesktop/Steamcord) and notification/UI sounds are never touched
+- The level is remembered across restarts, re-applied to new streams, and restored when the plugin unloads
+
+**Browse**
+- Recent, Search and Library tabs, with album, artist and playlist pages (artwork and **Play all** included)
+- Multi-artist display everywhere, plus a native artist picker for the current track's Album/Artist shortcuts
+
+**Spotify context menus**
+- **X** on any track, album, artist or playlist row (or **More…** on album/artist pages) opens Spotify's right-click actions as a native Steam menu
+- Add to playlist (a whole album at once, skipping tracks already in it), like/save, add to queue, hide/show in this album or playlist, exclude from the taste profile, download, follow/unfollow, don't play this artist, report
+- **Sleep timer** (5/10/15/30/45 min, 1 hour, end of track, off), **view credits** and **share** (copy link/URI/embed, WhatsApp, X (Twitter), Facebook, Telegram, Reddit, Gmail)
+- Labels and toggle states follow Spotify's language (English or French)
+
+**Playlists**
+- Check/uncheck a track in your playlists, with already-added state, or create a new playlist without leaving the QAM
+- Works for a single track or for a whole album
+
+**Updates & integration**
+- Self-updates from GitHub releases: an **Install** button downloads the official ZIP, validates it, installs it and reloads the plugin
+- Follows the Spotify Flatpak language and inherits the active Steam theme
+- No Steam integration: no shortcut, no library entry
 
 ## Requirements
 
 - A Linux device running Steam in **Gaming Mode** (gamescope session): SteamOS, Bazzite, ChimeraOS, HoloISO, …
 - Decky Loader installed
 - Spotify installed via **Flatpak** (`com.spotify.Client`) — native `.deb`/`.rpm`/AUR packages are not detected
-- Spicetify (optional: theming and the like button)
+- Spicetify (injected into Spotify; required for Browse, the like button and the context menus — playback, volume and audio balance work without it)
 
 Tested on a Steam Deck OLED. Other gamescope-based setups should work but are untested — reports are welcome. Windows is not supported (Decky Loader is Linux-only).
 
