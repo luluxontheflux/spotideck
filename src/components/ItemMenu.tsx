@@ -133,7 +133,7 @@ export function openItemMenu(
   openMore(uri, info, context, anchor);
 }
 
-/** Album / artist page "More…" button and its Y shortcut. */
+/** Album / artist page "More…" button and its X shortcut. */
 export function openPageMenu(
   kind: string,
   id: string,

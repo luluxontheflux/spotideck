@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Native context menus**: press **Y** on any track, album, artist or
+- **Native context menus**: press **X** on any track, album, artist or
   playlist row (or **More…** on the album and artist pages) to open a
   Steam-native menu with the same actions as Spotify's right-click menu:
   add to playlist, like/save, queue, hide/show in this album or playlist,
