@@ -282,6 +282,13 @@ export const browseTabs: React.CSSProperties = {
   marginTop: "12px",
 };
 
+// Bottom of the browse tabs: the automatic-update switch.
+export const browseFooter: React.CSSProperties = {
+  marginTop: "10px",
+  paddingTop: "6px",
+  borderTop: "1px solid rgba(255, 255, 255, 0.08)",
+};
+
 export const browseTab: React.CSSProperties = {
   flex: 1,
   minWidth: 0,

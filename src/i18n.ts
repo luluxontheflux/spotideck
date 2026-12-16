@@ -60,6 +60,9 @@ const en = {
   updateInstalled: "Update installed — reopen the menu",
   updateFailed: "Update failed",
   updateRetry: "Try again",
+  autoUpdate: "Automatic updates",
+  autoUpdateDesc:
+    "Install new releases when the panel opens, without pressing Install.",
 
   // Browse
   back: "Back",
@@ -180,6 +183,9 @@ const fr: Record<Key, string> = {
   updateInstalled: "Mise à jour installée — rouvre le menu",
   updateFailed: "Échec de la mise à jour",
   updateRetry: "Réessayer",
+  autoUpdate: "Mises à jour automatiques",
+  autoUpdateDesc:
+    "Installer les nouvelles versions à l'ouverture du panneau, sans cliquer sur Installer.",
 
   back: "Retour",
   playAll: "Tout lire",

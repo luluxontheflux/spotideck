@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.0 — 2026-12-16
+
+### Added
+
+- **Automatic updates**: a switch at the bottom of the Browse tabs (Recent,
+  Search, Library) installs new GitHub releases as soon as the panel opens,
+  without pressing Install. It is **on by default**; turning it off brings
+  back the manual Install banner.
+  - The choice is saved in Decky's plugin settings and survives restarts,
+    plugin reloads and plugin updates.
+  - A failed automatic install is not retried in a loop; the error banner is
+    shown instead.
+
+### Improved
+
+- **Now-playing toast**: the album cover is used as a softly blurred
+  background (with a light outline for contrast) instead of a flat grey card.
+  Tracks without artwork keep the grey background.
+
 ## 1.3.0 — 2026-12-09
 
 ### Added

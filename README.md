@@ -16,6 +16,7 @@ A Decky Loader plugin that integrates Spotify into the Steam Deck Gaming Mode Qu
 - Full MPRIS control (play/pause, previous/next, seek, volume) with live track info, progress and album art from D-Bus signals
 - Shuffle and like/unlike that reflect Spotify's real state
 - Auto-launches the Spotify Flatpak in the background; playback keeps going when the QAM closes
+- Now-playing popup with the album cover softly blurred behind the title
 
 **Audio balance**
 - A second slider under Volume mixes Spotify against everything else (game, browser, system), with live percentages
@@ -39,6 +40,7 @@ A Decky Loader plugin that integrates Spotify into the Steam Deck Gaming Mode Qu
 
 **Updates & integration**
 - Self-updates from GitHub releases: an **Install** button downloads the official ZIP, validates it, installs it and reloads the plugin
+- **Automatic updates** switch at the bottom of the Browse tabs (on by default): new releases install when the panel opens, and the choice is stored across restarts
 - Follows the Spotify Flatpak language and inherits the active Steam theme
 - No Steam integration: no shortcut, no library entry
 
@@ -71,11 +73,13 @@ bun run build
 
 ## Updates
 
-SpotiDeck checks the latest GitHub release when the panel opens. When a newer
-version exists, a green **Update vX available — Install** button appears above
-the album cover. One click downloads the release ZIP, installs it over the
-plugin directory, and asks Decky to reload the plugin. Reopen the Quick Access
-Menu to use the new version.
+SpotiDeck checks the latest GitHub release when the panel opens. With
+**Automatic updates** on (the switch at the bottom of the Recent, Search and
+Library tabs, on by default), a newer release is downloaded, validated,
+installed and loaded as soon as the check returns. Turn the switch off to get
+the manual flow instead: a green **Update vX available — Install** button
+appears above the album cover. The choice is stored in Decky's plugin settings
+and survives restarts and plugin updates.
 
 The check is cached for one hour and stays silent when offline or when GitHub
 cannot be reached.

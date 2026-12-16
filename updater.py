@@ -80,6 +80,46 @@ def get_current_version() -> str:
         return "0.0.0"
 
 
+# --- update preferences -------------------------------------------------------
+# Stored next to audio_mix.json, in Decky's plugin settings directory. Kept
+# separate from package.json so reinstalling the plugin never resets the choice.
+def _prefs_path() -> Path:
+    base = (
+        getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "")
+        or str(PLUGIN_DIR)
+    )
+    return Path(base) / "updates.json"
+
+
+def get_auto_update() -> bool:
+    """True when new releases should be installed without asking.
+
+    Automatic updates are the default: only an explicit "off" saved in the
+    settings file (or an unreadable one) keeps the manual Install button.
+    """
+    try:
+        data = json.loads(_prefs_path().read_text(encoding="utf-8"))
+        return bool(data.get("auto", True))
+    except Exception:
+        # Missing file (first run) or unreadable: automatic updates.
+        return True
+
+
+def set_auto_update(enabled: bool) -> bool:
+    try:
+        path = _prefs_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(
+            json.dumps({"auto": bool(enabled)}), encoding="utf-8"
+        )
+        os.replace(tmp, path)
+        return True
+    except Exception as e:
+        decky.logger.warning(f"[updater] cannot save update preference: {e}")
+        return False
+
+
 def _urlopen(req, timeout):
     return urllib.request.urlopen(req, timeout=timeout, context=_ssl_context())
 

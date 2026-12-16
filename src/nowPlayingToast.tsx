@@ -11,6 +11,7 @@ import {
   useEffect,
   useRef,
   useSyncExternalStore,
+  type CSSProperties,
   type FC,
 } from "react";
 import type { SpotifyStatus } from "./api";
@@ -160,7 +161,9 @@ const CSS = `
     padding: 8px 12px 8px 8px;
     box-sizing: border-box;
     overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    /* Hairline light outline, with a dark outer ring so the card still reads
+       against a bright game or menu behind it. */
+    border: 1px solid rgba(255, 255, 255, 0.2);
     border-radius: 10px;
     background:
       linear-gradient(
@@ -173,14 +176,46 @@ const CSS = `
     box-shadow:
       0 10px 28px rgba(0, 0, 0, 0.5),
       0 2px 6px rgba(0, 0, 0, 0.35),
-      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+      0 0 0 1px rgba(0, 0, 0, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.12);
     backdrop-filter: blur(20px) saturate(150%);
     -webkit-backdrop-filter: blur(20px) saturate(150%);
     color: #fff;
   }
 
+  /* Blurred cover behind the text instead of a flat grey card. The image is
+     over-scaled and the card clips it, so the blur never shows a hard edge. */
+  .sd-card::before {
+    content: "";
+    position: absolute;
+    inset: -12px;
+    background-image: var(--sd-cover, none);
+    background-size: cover;
+    background-position: center;
+    filter: blur(8px) saturate(145%) brightness(0.82);
+    opacity: 0.92;
+    z-index: 0;
+    pointer-events: none;
+  }
+  /* Dark wash on top of the cover: the white text stays readable whatever
+     colour the artwork is, and the card keeps its glass look. */
+  .sd-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      100deg,
+      rgba(8, 8, 10, 0.84),
+      rgba(8, 8, 10, 0.62) 58%,
+      rgba(8, 8, 10, 0.46)
+    );
+    z-index: 0;
+    pointer-events: none;
+  }
+
   .sd-art {
     position: relative;
+    z-index: 1;
     flex: 0 0 52px;
     width: 52px;
     height: 52px;
@@ -207,6 +242,8 @@ const CSS = `
   }
 
   .sd-text {
+    position: relative;
+    z-index: 1;
     flex: 1 1 auto;
     min-width: 0;
     display: flex;
@@ -304,7 +341,16 @@ const NowPlayingToast: FC<{
   return (
     <div className={live.leaving ? "sd-toast sd-leaving" : "sd-toast"}>
       <style>{CSS}</style>
-      <div className="sd-card">
+      <div
+        className="sd-card"
+        style={
+          shown.artUrl
+            ? ({
+                "--sd-cover": `url("${shown.artUrl}")`,
+              } as CSSProperties)
+            : undefined
+        }
+      >
         <div className="sd-art">
           {shown.artUrl ? (
             <img src={shown.artUrl} alt="" draggable={false} />

@@ -582,5 +582,14 @@ class Plugin:
         """Download and unpack a release over the plugin directory."""
         return await updater.apply(url)
 
+    async def get_auto_update(self):
+        """Should the frontend install new releases without asking?"""
+        return {"enabled": await asyncio.to_thread(updater.get_auto_update)}
+
+    async def set_auto_update(self, enabled: bool):
+        """Persist the automatic-update choice (survives reinstalls)."""
+        ok = await asyncio.to_thread(updater.set_auto_update, bool(enabled))
+        return {"ok": ok, "enabled": bool(enabled)}
+
     async def get_version(self):
         return updater.get_current_version()

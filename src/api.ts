@@ -109,6 +109,16 @@ export const applyUpdate = callable<[url: string], ApplyUpdateResult>(
   "apply_update"
 );
 
+export interface AutoUpdatePref {
+  enabled: boolean;
+}
+
+export const getAutoUpdate = callable<[], AutoUpdatePref>("get_auto_update");
+export const setAutoUpdate = callable<
+  [enabled: boolean],
+  { ok: boolean; enabled: boolean }
+>("set_auto_update");
+
 /** A track waiting in Spotify's queue, used to warm the cover cache. */
 export interface UpcomingTrack {
   trackId: string;

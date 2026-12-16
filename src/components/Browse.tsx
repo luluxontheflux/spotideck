@@ -8,7 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { DialogButton, Focusable } from "@decky/ui";
+import { DialogButton, Focusable, ToggleField } from "@decky/ui";
 import {
   FaArrowLeft,
   FaEllipsisH,
@@ -46,6 +46,7 @@ import {
   browseTab,
   browseTabActive,
   browseTabs,
+  browseFooter,
 } from "../styles";
 
 // ---------------------------------------------------------------------------
@@ -363,6 +364,34 @@ export const Browse: FC = () => {
   const [listPage, setListPage] = useState<api.TrackListPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // GitHub update preference: stored by the backend next to the audio mix, so
+  // it survives plugin reinstalls and is known before the panel renders.
+  const [autoUpdate, setAutoUpdate] = useState<boolean | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api
+      .getAutoUpdate()
+      .then((res) => {
+        if (alive) setAutoUpdate(!!res?.enabled);
+      })
+      .catch(() => {
+        // The backend defaults to automatic updates; do not show "off" on a
+        // transient failure.
+        if (alive) setAutoUpdate(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const toggleAutoUpdate = useCallback((enabled: boolean) => {
+    setAutoUpdate(enabled);
+    api
+      .setAutoUpdate(enabled)
+      .then((res) => {
+        if (res && !res.ok) setAutoUpdate(!enabled);
+      })
+      .catch(() => setAutoUpdate(!enabled));
+  }, []);
   const seqRef = useRef<Record<string, number>>({});
   const pageTopRef = useRef<HTMLDivElement | null>(null);
 
@@ -908,6 +937,19 @@ export const Browse: FC = () => {
       )}
 
       {error ? <Note text={error} /> : null}
+
+      {page.kind === "root" && (
+        <div style={browseFooter}>
+          <ToggleField
+            label={t("autoUpdate")}
+            description={t("autoUpdateDesc")}
+            checked={autoUpdate === true}
+            disabled={autoUpdate === null}
+            onChange={toggleAutoUpdate}
+            bottomSeparator="none"
+          />
+        </div>
+      )}
       </div>
     </div>
   );
